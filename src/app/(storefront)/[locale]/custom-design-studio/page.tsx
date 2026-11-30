@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
-import { getEnv } from "@/backend/config/env";
 import { getMessages, resolveLocale } from "@/frontend/lib/i18n";
-import { formatPageMetadataAlternates } from "@/frontend/lib/storefront-data";
+import { formatPageMetadataAlternates, getSafeAppUrl } from "@/frontend/lib/storefront-data";
 import { getCustomerSession } from "@/backend/auth/session";
 import { listCustomerMeasurements } from "@/database/repositories/measurements.repository";
 import { DesignStudioClient } from "@/frontend/features/studio/DesignStudioClient";
@@ -17,7 +16,7 @@ export async function generateMetadata({
   const locale = resolveLocale(rawLocale);
   return {
     title: locale === "hi" ? "कस्टम डिज़ाइन स्टूडियो" : "Custom Design Studio",
-    alternates: formatPageMetadataAlternates(getEnv().APP_URL, "/custom-design-studio", locale),
+    alternates: formatPageMetadataAlternates(getSafeAppUrl(), "/custom-design-studio", locale),
   };
 }
 

@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
-import { getEnv } from "@/backend/config/env";
 import { getMessages, resolveLocale } from "@/frontend/lib/i18n";
-import { formatPageMetadataAlternates } from "@/frontend/lib/storefront-data";
+import { formatPageMetadataAlternates, getSafeAppUrl } from "@/frontend/lib/storefront-data";
 import { listApprovedReviews } from "@/database/repositories/storefront.repository";
 import { ReviewSubmitClient } from "@/frontend/features/catalog/ReviewSubmitClient";
 
@@ -16,7 +15,7 @@ export async function generateMetadata({
   const locale = resolveLocale(rawLocale);
   return {
     title: locale === "hi" ? "ग्राहक समीक्षाएं" : "Client Reviews",
-    alternates: formatPageMetadataAlternates(getEnv().APP_URL, "/reviews", locale),
+    alternates: formatPageMetadataAlternates(getSafeAppUrl(), "/reviews", locale),
   };
 }
 

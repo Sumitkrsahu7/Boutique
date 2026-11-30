@@ -9,17 +9,17 @@ import type { Locale } from "@/frontend/lib/i18n";
 
 export function getSafeAppUrl(): string {
   try {
-    return getEnv().APP_URL;
+    return getEnv().APP_URL.replace(/\/$/, "");
   } catch {
-    const raw = process.env.APP_URL?.trim();
+    const raw = process.env.APP_URL?.trim() || process.env.RENDER_EXTERNAL_URL?.trim();
     if (raw) {
       try {
         return new URL(raw).toString().replace(/\/$/, "");
       } catch {
-        // Fallback when APP_URL is unset or invalid during degraded rendering
+        // Ignore malformed fallback URL
       }
     }
-    return "http://localhost:3000";
+    return process.env.NODE_ENV === "production" ? "" : "http://localhost:3000";
   }
 }
 
@@ -94,7 +94,8 @@ export function formatPageMetadataAlternates(
   pathSuffix: string,
   locale: Locale = "en",
 ) {
-  const cleanBase = baseUrl.replace(/\/$/, "");
+  const cleanBase = baseUrl.trim().replace(/\/$/, "");
+  if (!cleanBase) return undefined;
   const suffix = pathSuffix.startsWith("/") ? pathSuffix : pathSuffix ? `/${pathSuffix}` : "";
   return {
     canonical: `${cleanBase}/${locale}${suffix}`,

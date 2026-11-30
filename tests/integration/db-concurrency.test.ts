@@ -1,20 +1,17 @@
-import fs from "node:fs";
-import path from "node:path";
 import crypto from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  assertIsolatedTestDatabase,
+  loadEnvLocalPreservingOverrides,
+} from "@/database/connection/env-loader";
 import { closeDbPool, getDbPool, sql } from "@/database/connection/pool";
 import { AppDatabaseError, withTransaction } from "@/database/connection/tx";
 
-const presetDbName = process.env.DB_NAME;
-const envLocalPath = path.resolve(process.cwd(), ".env.local");
-if (fs.existsSync(envLocalPath) && typeof process.loadEnvFile === "function") {
-  process.loadEnvFile(envLocalPath);
-}
-if (presetDbName) {
-  process.env.DB_NAME = presetDbName;
-}
-
+loadEnvLocalPreservingOverrides();
 const hasDbPassword = Boolean(process.env.DB_PASSWORD);
+if (hasDbPassword) {
+  assertIsolatedTestDatabase();
+}
 
 describe.skipIf(!hasDbPassword)("SQL Server Integration: Transactions & Concurrency", () => {
   const testRunId = crypto.randomBytes(4).toString("hex");

@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
-import { getEnv } from "@/backend/config/env";
 import { getMessages, pickLocalized, resolveLocale } from "@/frontend/lib/i18n";
 import {
   formatPageMetadataAlternates,
+  getSafeAppUrl,
   getSafeBusinessSettings,
 } from "@/frontend/lib/storefront-data";
 import { getPublishedContentPage } from "@/database/repositories/storefront.repository";
@@ -36,7 +36,7 @@ export async function generateMetadata({
           contentPage.SeoDescriptionHi ?? "",
         ) || undefined
       : undefined,
-    alternates: formatPageMetadataAlternates(getEnv().APP_URL, "/about-designer", locale),
+    alternates: formatPageMetadataAlternates(getSafeAppUrl(), "/about-designer", locale),
   };
 }
 

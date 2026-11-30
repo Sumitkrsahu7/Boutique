@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { MapPin, Phone, Mail, Clock, ShieldCheck } from "lucide-react";
-import { getEnv } from "@/backend/config/env";
 import { getMessages, pickLocalized, resolveLocale } from "@/frontend/lib/i18n";
 import {
   formatPageMetadataAlternates,
+  getSafeAppUrl,
   getSafeBusinessSettings,
 } from "@/frontend/lib/storefront-data";
 
@@ -19,7 +19,7 @@ export async function generateMetadata({
   const locale = resolveLocale(rawLocale);
   return {
     title: locale === "hi" ? "संपर्क एवं स्टूडियो पता" : "Contact & New Delhi Studio",
-    alternates: formatPageMetadataAlternates(getEnv().APP_URL, "/contact", locale),
+    alternates: formatPageMetadataAlternates(getSafeAppUrl(), "/contact", locale),
   };
 }
 

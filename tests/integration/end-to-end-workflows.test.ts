@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import crypto from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { closeDbPool, getDbPool, sql } from "@/database/connection/pool";
@@ -29,6 +27,10 @@ import {
   getDesignRequestDetailScoped,
 } from "@/database/repositories/studio.repository";
 import {
+  assertIsolatedTestDatabase,
+  loadEnvLocalPreservingOverrides,
+} from "@/database/connection/env-loader";
+import {
   checkoutCartAtomic,
   generatePickupForReadyOrder,
   getCustomerOrderDetail,
@@ -36,16 +38,11 @@ import {
   verifyAndConfirmPickup,
 } from "@/database/repositories/commerce.repository";
 
-const presetDbName = process.env.DB_NAME;
-const envLocalPath = path.resolve(process.cwd(), ".env.local");
-if (fs.existsSync(envLocalPath) && typeof process.loadEnvFile === "function") {
-  process.loadEnvFile(envLocalPath);
-}
-if (presetDbName) {
-  process.env.DB_NAME = presetDbName;
-}
-
+loadEnvLocalPreservingOverrides();
 const hasDbPassword = Boolean(process.env.DB_PASSWORD);
+if (hasDbPassword) {
+  assertIsolatedTestDatabase();
+}
 
 describe.skipIf(!hasDbPassword)("End-to-End Workflows, IDOR Scoping & RBAC Matrix", () => {
   const runId = crypto.randomBytes(4).toString("hex");
@@ -714,8 +711,9 @@ describe.skipIf(!hasDbPassword)("End-to-End Workflows, IDOR Scoping & RBAC Matri
       const freshMgrSession = await pool
         .request()
         .input("Uid", sql.BigInt, mgrId)
+        .input("TokHash", sql.VarChar(64), crypto.randomBytes(32).toString("hex"))
         .query<{ SessionId: string }>(
-          "INSERT INTO dbo.Sessions (UserId, TokenHash, SessionScope, MfaVerified, ExpiresAtUtc) OUTPUT INSERTED.SessionId VALUES (@Uid, REPLICATE('a', 64), 'ADMIN', 0, DATEADD(HOUR, 2, SYSUTCDATETIME()))",
+          "INSERT INTO dbo.Sessions (UserId, TokenHash, SessionScope, MfaVerified, ExpiresAtUtc) OUTPUT INSERTED.SessionId VALUES (@Uid, @TokHash, 'ADMIN', 0, DATEADD(HOUR, 2, SYSUTCDATETIME()))",
         );
       await expect(
         rotateOwnStaffPasswordAdmin({

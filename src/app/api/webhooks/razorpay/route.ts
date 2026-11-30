@@ -366,6 +366,25 @@ export async function POST(req: NextRequest) {
                       notifyCustomer: null,
                     };
                   }
+
+                  if (settled.contradictionDetected) {
+                    await new sql.Request(tx)
+                      .input("ExternalId", sql.VarChar(120), dedupId)
+                      .input(
+                        "Err",
+                        sql.NVarChar(500),
+                        `Contradictory ${eventType} after REFUNDED; flagged reconciliation #${settled.reconciliationId ?? "open"}`,
+                      ).query(`
+                        UPDATE dbo.PaymentWebhookEvents
+                        SET ProcessingStatus = 'PROCESSED', LastError = @Err, ProcessedAtUtc = SYSUTCDATETIME()
+                        WHERE ExternalEventId = @ExternalId
+                      `);
+                    return {
+                      duplicate: false as const,
+                      amountMismatch: false as const,
+                      notifyCustomer: null,
+                    };
+                  }
                 }
               }
             }

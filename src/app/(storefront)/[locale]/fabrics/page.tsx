@@ -1,7 +1,10 @@
 import type { Metadata } from "next";
-import { getEnv } from "@/backend/config/env";
 import { getMessages, resolveLocale } from "@/frontend/lib/i18n";
-import { formatPageMetadataAlternates, getSafeCategories } from "@/frontend/lib/storefront-data";
+import {
+  formatPageMetadataAlternates,
+  getSafeAppUrl,
+  getSafeCategories,
+} from "@/frontend/lib/storefront-data";
 import {
   listPublishedProducts,
   type ProductCardItem,
@@ -19,7 +22,7 @@ export async function generateMetadata({
   const locale = resolveLocale(rawLocale);
   return {
     title: locale === "hi" ? "फैब्रिक एवं सामग्री (प्रति मीटर)" : "Fabrics & Materials (By Meter)",
-    alternates: formatPageMetadataAlternates(getEnv().APP_URL, "/fabrics", locale),
+    alternates: formatPageMetadataAlternates(getSafeAppUrl(), "/fabrics", locale),
   };
 }
 

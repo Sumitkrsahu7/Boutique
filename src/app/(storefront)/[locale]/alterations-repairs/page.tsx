@@ -1,10 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Calendar, Scissors } from "lucide-react";
-import { getEnv } from "@/backend/config/env";
 import { getMessages, pickLocalized, resolveLocale } from "@/frontend/lib/i18n";
 import { formatInr, parseInrToPaise } from "@/shared/utils/money";
-import { formatPageMetadataAlternates } from "@/frontend/lib/storefront-data";
+import { formatPageMetadataAlternates, getSafeAppUrl } from "@/frontend/lib/storefront-data";
 import { getCachedServices } from "@/database/repositories/storefront.repository";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +17,7 @@ export async function generateMetadata({
   const locale = resolveLocale(rawLocale);
   return {
     title: locale === "hi" ? "अल्टरेशन एवं परिधान मरम्मत" : "Alterations & Garment Repairs",
-    alternates: formatPageMetadataAlternates(getEnv().APP_URL, "/alterations-repairs", locale),
+    alternates: formatPageMetadataAlternates(getSafeAppUrl(), "/alterations-repairs", locale),
   };
 }
 

@@ -1,8 +1,7 @@
 import type { Metadata } from "next";
-import { getEnv } from "@/backend/config/env";
 import { getMessages, pickLocalized, resolveLocale } from "@/frontend/lib/i18n";
 import { serializeJsonLd } from "@/shared/utils/seo";
-import { formatPageMetadataAlternates } from "@/frontend/lib/storefront-data";
+import { formatPageMetadataAlternates, getSafeAppUrl } from "@/frontend/lib/storefront-data";
 import { getPublishedContentPage } from "@/database/repositories/storefront.repository";
 
 export const dynamic = "force-dynamic";
@@ -32,7 +31,7 @@ export async function generateMetadata({
           contentPage.SeoDescriptionHi ?? "",
         ) || undefined
       : undefined,
-    alternates: formatPageMetadataAlternates(getEnv().APP_URL, "/faqs", locale),
+    alternates: formatPageMetadataAlternates(getSafeAppUrl(), "/faqs", locale),
   };
 }
 

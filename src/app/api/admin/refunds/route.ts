@@ -13,13 +13,12 @@ import {
 import {
   classifyGatewayError,
   createRazorpayRefund,
-  fetchRazorpayPaymentRefunds,
-  fetchRazorpayRefund,
   isRazorpayConfigured,
 } from "@/backend/integrations/razorpay";
 import { runWithCorrelation } from "@/backend/config/request-context";
 import { incrementMetric, logger } from "@/backend/config/logger";
 import {
+  executeRefundReconciliationWorkflow,
   finalizeRefundSettlementTx,
   recordPaymentReconciliationTx,
 } from "@/database/repositories/commerce.repository";
@@ -354,7 +353,7 @@ export async function POST(req: NextRequest) {
         } catch (err) {
           const classified = classifyGatewayError(err);
           if (!classified.isAmbiguous) {
-            // Definitive 4xx gateway rejection -> mark FAILED cleanly
+            // Definitive 4xx or 429 rate-limit rejection -> mark FAILED cleanly
             await withTransaction(
               (tx) =>
                 finalizeRefundSettlementTx(tx, {
@@ -365,7 +364,15 @@ export async function POST(req: NextRequest) {
                 }),
               { isolation: "SERIALIZABLE", operationName: "refund_mark_failed" },
             );
-            return apiError("GATEWAY_REFUND_FAILED", classified.message, 400);
+            const failRes = apiError(
+              classified.isRateLimited ? "GATEWAY_RATE_LIMITED" : "GATEWAY_REFUND_FAILED",
+              classified.message,
+              classified.isRateLimited ? 429 : 400,
+            );
+            if (classified.isRateLimited) {
+              failRes.headers.set("Retry-After", "5");
+            }
+            return failRes;
           }
 
           // Ambiguous timeout / 5xx: keep Status = 'PROCESSING' and raise reconciliation alert!
@@ -448,155 +455,35 @@ export async function PATCH(req: NextRequest) {
         return apiError("VALIDATION_ERROR", "Invalid reconciliation payload.", 400);
       }
 
-      const pool = await getDbPool();
-      const rowRes = await pool.request().input("RefId", sql.BigInt, parsed.data.refundId).query<{
-        RefundId: number;
-        PaymentId: number;
-        OrderId: number;
-        RefundAmount: number;
-        Status: string;
-        Gateway: string;
-        GatewayRefundId: string | null;
-        GatewayPaymentId: string | null;
-      }>(`
-          SELECT TOP 1 r.RefundId, r.PaymentId, r.OrderId, r.RefundAmount, r.Status, p.Gateway, r.GatewayRefundId, pt.GatewayPaymentId
-          FROM dbo.Refunds r
-          INNER JOIN dbo.Payments p ON p.PaymentId = r.PaymentId
-          LEFT JOIN dbo.PaymentTransactions pt ON pt.PaymentId = p.PaymentId AND pt.Status = 'CAPTURED'
-          WHERE r.RefundId = @RefId
-        `);
-      const ref = rowRes.recordset[0];
-      if (!ref) return apiError("NOT_FOUND", "Refund request not found.", 404);
-      if (ref.Status === "REFUNDED" || ref.Status === "REJECTED") {
-        return apiOk({
-          status: ref.Status,
-          alreadyFinalized: true,
-          gatewayRefundId: ref.GatewayRefundId,
-        });
-      }
-      if (!["PROCESSING", "APPROVED", "FAILED"].includes(ref.Status)) {
-        return apiError(
-          "INVALID_STATE",
-          `Refund in status ${ref.Status} cannot be reconciled here.`,
-          409,
-        );
-      }
-
-      if (ref.Gateway === "IN_STORE" || !isRazorpayConfigured()) {
-        if (parsed.data.action === "RETRY_GATEWAY" && ref.Gateway === "IN_STORE") {
-          const res = await withTransaction(
-            (tx) =>
-              finalizeRefundSettlementTx(tx, {
-                refundId: ref.RefundId,
-                targetStatus: "REFUNDED",
-                actorUserId: auth.session.userId,
-                remarks: parsed.data.notes ?? "In-store refund reconciled",
-              }),
-            { isolation: "SERIALIZABLE", operationName: "refund_reconcile_instore" },
-          );
-          return apiOk(res);
-        }
-        return apiError(
-          "GATEWAY_UNCONFIGURED",
-          "Razorpay gateway credentials are not configured.",
-          503,
-        );
-      }
-
-      // Query Razorpay BEFORE initiating any retry refund!
-      let matchedGwRefund: { id: string; status: string } | null = null;
-      if (ref.GatewayRefundId) {
-        const fetched = await fetchRazorpayRefund(ref.GatewayRefundId).catch(() => null);
-        if (fetched) matchedGwRefund = { id: fetched.id, status: fetched.status };
-      } else if (ref.GatewayPaymentId) {
-        const existingGwList = await fetchRazorpayPaymentRefunds(ref.GatewayPaymentId).catch(
-          () => [],
-        );
-        const refPaise = paiseToRazorpayInt(parseInrToPaise(ref.RefundAmount));
-        const matchByNote = existingGwList.find((g) => g.notes?.refundId === String(ref.RefundId));
-        const matchByAmt =
-          matchByNote ?? existingGwList.find((g) => g.amount === refPaise && g.status !== "failed");
-        if (matchByAmt) matchedGwRefund = { id: matchByAmt.id, status: matchByAmt.status };
-      }
-
-      if (matchedGwRefund) {
-        if (matchedGwRefund.status === "processed") {
-          const settled = await withTransaction(
-            (tx) =>
-              finalizeRefundSettlementTx(tx, {
-                refundId: ref.RefundId,
-                gatewayRefundId: matchedGwRefund.id,
-                targetStatus: "REFUNDED",
-                actorUserId: auth.session.userId,
-                remarks: parsed.data.notes ?? "Synced existing processed Razorpay refund",
-              }),
-            { isolation: "SERIALIZABLE", operationName: "refund_sync_processed" },
-          );
-          return apiOk({ ...settled, gatewayRefundId: matchedGwRefund.id });
-        }
-        if (matchedGwRefund.status === "failed") {
-          const settled = await withTransaction(
-            (tx) =>
-              finalizeRefundSettlementTx(tx, {
-                refundId: ref.RefundId,
-                gatewayRefundId: matchedGwRefund.id,
-                targetStatus: "FAILED",
-                actorUserId: auth.session.userId,
-                remarks: "Razorpay reported refund failed during reconciliation",
-              }),
-            { isolation: "SERIALIZABLE", operationName: "refund_sync_failed" },
-          );
-          return apiOk({ ...settled, gatewayRefundId: matchedGwRefund.id });
-        }
-        return apiOk({
-          status: ref.Status,
-          gatewayStatus: matchedGwRefund.status,
-          gatewayRefundId: matchedGwRefund.id,
-        });
-      }
-
-      if (parsed.data.action === "SYNC_GATEWAY") {
-        return apiOk({
-          status: ref.Status,
-          gatewayFound: false,
-          message: "No matching Razorpay refund found yet for this payment.",
-        });
-      }
-
-      // RETRY_GATEWAY only when Gateway lookup confirmed no refund exists yet
-      if (!ref.GatewayPaymentId) {
-        return apiError("MISSING_GATEWAY_PAYMENT", "Captured Razorpay payment ID not found.", 409);
-      }
-
-      const gw = await createRazorpayRefund({
-        gatewayPaymentId: ref.GatewayPaymentId,
-        amountPaise: paiseToRazorpayInt(parseInrToPaise(ref.RefundAmount)),
-        notes: { refundId: String(ref.RefundId), reason: parsed.data.notes ?? "Reconciled retry" },
-      });
-
-      const settled = await withTransaction(
-        (tx) =>
-          finalizeRefundSettlementTx(tx, {
-            refundId: ref.RefundId,
-            gatewayRefundId: gw.id,
-            targetStatus: "REFUNDED",
-            actorUserId: auth.session.userId,
-            remarks: parsed.data.notes ?? "Retried refund completed after gateway verification",
-          }),
-        { isolation: "SERIALIZABLE", operationName: "refund_retry_complete" },
-      );
-
-      await recordAuditLog({
+      const outcome = await executeRefundReconciliationWorkflow({
+        refundId: parsed.data.refundId,
+        action: parsed.data.action,
         actorUserId: auth.session.userId,
-        actorRole: auth.session.roles[0],
-        action: "REFUND_RECONCILED_AND_COMPLETED",
-        entityType: "REFUND",
-        entityId: ref.RefundId,
-        after: { gatewayRefundId: gw.id, ...settled },
-        ipAddress: getClientIp(req),
+        staffProfileId: auth.session.staffProfileId,
+        notes: parsed.data.notes,
       });
 
-      return apiOk({ ...settled, gatewayRefundId: gw.id });
+      if (!outcome.ok) {
+        const res = apiError(outcome.code, outcome.message, outcome.status);
+        if (outcome.retryAfterSeconds) {
+          res.headers.set("Retry-After", String(outcome.retryAfterSeconds));
+        }
+        return res;
+      }
+
+      if (outcome.status === "REFUNDED" && !outcome.alreadyFinalized) {
+        await recordAuditLog({
+          actorUserId: auth.session.userId,
+          actorRole: auth.session.roles[0],
+          action: "REFUND_RECONCILED_AND_COMPLETED",
+          entityType: "REFUND",
+          entityId: parsed.data.refundId,
+          after: outcome,
+          ipAddress: getClientIp(req),
+        });
+      }
+
+      return apiOk(outcome);
     },
   );
 }

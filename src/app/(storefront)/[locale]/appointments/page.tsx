@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
-import { getEnv } from "@/backend/config/env";
 import { getMessages, resolveLocale } from "@/frontend/lib/i18n";
-import { formatPageMetadataAlternates } from "@/frontend/lib/storefront-data";
+import { formatPageMetadataAlternates, getSafeAppUrl } from "@/frontend/lib/storefront-data";
 import { getCachedServices } from "@/database/repositories/storefront.repository";
 import { AppointmentBookingClient } from "@/frontend/features/appointments/AppointmentBookingClient";
 
@@ -16,7 +15,7 @@ export async function generateMetadata({
   const locale = resolveLocale(rawLocale);
   return {
     title: locale === "hi" ? "अपॉइंटमेंट बुक करें" : "Book Studio or Video Appointment",
-    alternates: formatPageMetadataAlternates(getEnv().APP_URL, "/appointments", locale),
+    alternates: formatPageMetadataAlternates(getSafeAppUrl(), "/appointments", locale),
   };
 }
 

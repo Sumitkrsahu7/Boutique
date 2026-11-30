@@ -40,39 +40,111 @@ async function withGatewayTimeout<T>(promise: Promise<T>, label: string): Promis
 
 export function classifyGatewayError(err: unknown): {
   isAmbiguous: boolean;
+  isRateLimited: boolean;
+  isDuplicateRefund: boolean;
   message: string;
 } {
   if (typeof err === "object" && err !== null) {
     if ("isGatewayTimeout" in err && (err as { isGatewayTimeout?: boolean }).isGatewayTimeout) {
       return {
         isAmbiguous: true,
+        isRateLimited: false,
+        isDuplicateRefund: false,
         message: "Razorpay gateway timed out; result unknown until reconciled.",
       };
     }
+    if (
+      "isAmbiguousResponse" in err &&
+      (err as { isAmbiguousResponse?: boolean }).isAmbiguousResponse
+    ) {
+      return {
+        isAmbiguous: true,
+        isRateLimited: false,
+        isDuplicateRefund: false,
+        message:
+          "Razorpay returned an unexpected or malformed response; reconcile before retrying.",
+      };
+    }
+
+    const nestedErr = (err as { error?: { description?: unknown; code?: unknown } }).error;
+    const rawMsg = [
+      err instanceof Error ? err.message : "",
+      typeof nestedErr?.description === "string" ? nestedErr.description : "",
+      typeof nestedErr?.code === "string" ? nestedErr.code : "",
+    ]
+      .join(" ")
+      .toLowerCase();
+
+    const looksDuplicate =
+      rawMsg.includes("already refunded") ||
+      rawMsg.includes("already been refunded") ||
+      rawMsg.includes("fully refunded") ||
+      rawMsg.includes("refund has already been") ||
+      rawMsg.includes("duplicate");
+
     const statusCode =
       "statusCode" in err ? Number((err as { statusCode?: unknown }).statusCode) : undefined;
     if (statusCode !== undefined && Number.isFinite(statusCode)) {
+      if (statusCode === 429) {
+        return {
+          isAmbiguous: false,
+          isRateLimited: true,
+          isDuplicateRefund: false,
+          message: "Razorpay API rate limit reached (HTTP 429). Please retry shortly.",
+        };
+      }
       if (statusCode >= 500) {
         return {
           isAmbiguous: true,
+          isRateLimited: false,
+          isDuplicateRefund: false,
           message: `Razorpay server returned ${statusCode}; result may need reconciliation.`,
         };
       }
       if (statusCode >= 400 && statusCode < 500) {
+        if (looksDuplicate) {
+          return {
+            isAmbiguous: true,
+            isRateLimited: false,
+            isDuplicateRefund: true,
+            message:
+              "Razorpay indicated payment may already be refunded; sync gateway status before retrying.",
+          };
+        }
         return {
           isAmbiguous: false,
+          isRateLimited: false,
+          isDuplicateRefund: false,
           message: "Razorpay rejected the request as invalid or unprocessable.",
         };
       }
     }
+
+    if (looksDuplicate) {
+      return {
+        isAmbiguous: true,
+        isRateLimited: false,
+        isDuplicateRefund: true,
+        message:
+          "Razorpay indicated payment may already be refunded; sync gateway status before retrying.",
+      };
+    }
+
     const code = "code" in err ? String((err as { code?: unknown }).code) : "";
     if (["ETIMEDOUT", "ECONNRESET", "EAI_AGAIN", "ENOTFOUND", "ECONNABORTED"].includes(code)) {
-      return { isAmbiguous: true, message: `Network error (${code}) communicating with Razorpay.` };
+      return {
+        isAmbiguous: true,
+        isRateLimited: false,
+        isDuplicateRefund: false,
+        message: `Network error (${code}) communicating with Razorpay.`,
+      };
     }
   }
   return {
     isAmbiguous: true,
-    message: err instanceof Error ? err.message : "Unknown gateway communication error.",
+    isRateLimited: false,
+    isDuplicateRefund: false,
+    message: "Ambiguous gateway communication failure; verify on Razorpay before retrying.",
   };
 }
 
@@ -174,6 +246,11 @@ export async function createRazorpayRefund(params: {
     }),
     "payments.refund",
   );
+  if (!refund || typeof refund.id !== "string" || refund.id.trim().length === 0) {
+    throw Object.assign(new Error("Invalid gateway refund response"), {
+      isAmbiguousResponse: true,
+    });
+  }
   return {
     id: refund.id,
     status: refund.status ?? "processed",
@@ -188,6 +265,11 @@ export async function fetchRazorpayRefund(gatewayRefundId: string): Promise<{
 }> {
   const client = getRazorpayClient();
   const refund = await withGatewayTimeout(client.refunds.fetch(gatewayRefundId), "refunds.fetch");
+  if (!refund || typeof refund.id !== "string" || refund.id.trim().length === 0) {
+    throw Object.assign(new Error("Invalid gateway refund lookup response"), {
+      isAmbiguousResponse: true,
+    });
+  }
   return {
     id: refund.id,
     payment_id: refund.payment_id,
@@ -204,18 +286,22 @@ export async function fetchRazorpayPaymentRefunds(
     client.payments.fetchMultipleRefund(gatewayPaymentId, { count: 25 }),
     "payments.fetchMultipleRefund",
   );
-  const items =
-    (
-      res as {
-        items?: Array<{
-          id: string;
-          amount?: number;
-          status?: string;
-          notes?: Record<string, string>;
-        }>;
-      }
-    ).items ?? [];
-  return items.map((it) => ({
+  const rawItems = (
+    res as {
+      items?: Array<{
+        id: string;
+        amount?: number;
+        status?: string;
+        notes?: Record<string, string>;
+      }>;
+    } | null
+  )?.items;
+  if (!Array.isArray(rawItems)) {
+    throw Object.assign(new Error("Invalid gateway payment refunds list response"), {
+      isAmbiguousResponse: true,
+    });
+  }
+  return rawItems.map((it) => ({
     id: it.id,
     amount: it.amount !== undefined ? Number(it.amount) : undefined,
     status: it.status ?? "pending",

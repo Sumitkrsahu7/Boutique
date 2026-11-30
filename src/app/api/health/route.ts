@@ -26,9 +26,9 @@ export async function GET() {
           j.StartedAtUtc AS LastRunAtUtc,
           j.Status,
           j.ProcessedCount,
-          (SELECT COUNT(1) FROM dbo.PaymentReconciliations WHERE Status IN ('OPEN', 'IN_PROGRESS')) AS OpenReconciliations
+          (SELECT COUNT(1) FROM dbo.PaymentReconciliations WHERE Status IN ('OPEN', 'UNDER_REVIEW')) AS OpenReconciliations
         FROM dbo.ScheduledJobRuns j
-        WHERE j.JobName = 'RESERVATION_MAINTENANCE'
+        WHERE j.JobName = 'RESERVATION_AND_PAYMENT_MAINTENANCE'
         ORDER BY j.JobRunId DESC
       `);
 
@@ -44,7 +44,7 @@ export async function GET() {
         const recOnly = await pool
           .request()
           .query<{ OpenReconciliations: number }>(
-            "SELECT COUNT(1) AS OpenReconciliations FROM dbo.PaymentReconciliations WHERE Status IN ('OPEN', 'IN_PROGRESS')",
+            "SELECT COUNT(1) AS OpenReconciliations FROM dbo.PaymentReconciliations WHERE Status IN ('OPEN', 'UNDER_REVIEW')",
           );
         openReconciliationsCount = recOnly.recordset[0]?.OpenReconciliations ?? 0;
       }

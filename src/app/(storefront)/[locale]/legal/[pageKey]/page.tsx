@@ -1,8 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { getEnv } from "@/backend/config/env";
 import { pickLocalized, resolveLocale } from "@/frontend/lib/i18n";
-import { formatPageMetadataAlternates } from "@/frontend/lib/storefront-data";
+import { formatPageMetadataAlternates, getSafeAppUrl } from "@/frontend/lib/storefront-data";
 import { getPublishedContentPage } from "@/database/repositories/storefront.repository";
 
 export const dynamic = "force-dynamic";
@@ -29,7 +28,7 @@ export async function generateMetadata({
     description: page
       ? pickLocalized(locale, page.SeoDescriptionEn ?? "", page.SeoDescriptionHi ?? "") || undefined
       : undefined,
-    alternates: formatPageMetadataAlternates(getEnv().APP_URL, `/legal/${pageKey}`, locale),
+    alternates: formatPageMetadataAlternates(getSafeAppUrl(), `/legal/${pageKey}`, locale),
   };
 }
 

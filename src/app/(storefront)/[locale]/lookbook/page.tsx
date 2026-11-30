@@ -1,9 +1,8 @@
 import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
-import { getEnv } from "@/backend/config/env";
 import { getMessages, pickLocalized, resolveLocale } from "@/frontend/lib/i18n";
-import { formatPageMetadataAlternates } from "@/frontend/lib/storefront-data";
+import { formatPageMetadataAlternates, getSafeAppUrl } from "@/frontend/lib/storefront-data";
 import {
   listPublishedProducts,
   type ProductCardItem,
@@ -20,7 +19,7 @@ export async function generateMetadata({
   const locale = resolveLocale(rawLocale);
   return {
     title: locale === "hi" ? "लुकबुक एवं पोर्टफोलियो" : "Portfolio & Lookbook",
-    alternates: formatPageMetadataAlternates(getEnv().APP_URL, "/lookbook", locale),
+    alternates: formatPageMetadataAlternates(getSafeAppUrl(), "/lookbook", locale),
   };
 }
 

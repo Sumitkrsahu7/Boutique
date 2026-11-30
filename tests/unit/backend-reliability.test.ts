@@ -151,12 +151,40 @@ describe("Backend Reliability Unit Guarantees", () => {
     expect(calls).toBe(1);
   });
 
-  it("classifies ambiguous gateway timeouts/5xx vs definitive 4xx rejections", () => {
-    expect(classifyGatewayError({ isGatewayTimeout: true }).isAmbiguous).toBe(true);
+  it("classifies ambiguous gateway timeouts/5xx, 429 rate limits, duplicates, and definitive 4xx rejections", () => {
+    expect(classifyGatewayError({ isGatewayTimeout: true })).toMatchObject({
+      isAmbiguous: true,
+      isRateLimited: false,
+      isDuplicateRefund: false,
+    });
+    expect(classifyGatewayError({ isAmbiguousResponse: true })).toMatchObject({
+      isAmbiguous: true,
+      isRateLimited: false,
+      isDuplicateRefund: false,
+    });
     expect(classifyGatewayError({ statusCode: 504 }).isAmbiguous).toBe(true);
+    expect(classifyGatewayError({ statusCode: 429 })).toMatchObject({
+      isAmbiguous: false,
+      isRateLimited: true,
+      isDuplicateRefund: false,
+    });
     expect(classifyGatewayError({ code: "ETIMEDOUT" }).isAmbiguous).toBe(true);
     expect(classifyGatewayError({ code: "ECONNRESET" }).isAmbiguous).toBe(true);
-    expect(classifyGatewayError({ statusCode: 400 }).isAmbiguous).toBe(false);
+    expect(
+      classifyGatewayError({
+        statusCode: 400,
+        error: { description: "The payment has already been refunded completely" },
+      }),
+    ).toMatchObject({
+      isAmbiguous: true,
+      isRateLimited: false,
+      isDuplicateRefund: true,
+    });
+    expect(classifyGatewayError({ statusCode: 400 })).toMatchObject({
+      isAmbiguous: false,
+      isRateLimited: false,
+      isDuplicateRefund: false,
+    });
     expect(classifyGatewayError({ statusCode: 422 }).isAmbiguous).toBe(false);
   });
 

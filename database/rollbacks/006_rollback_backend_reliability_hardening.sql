@@ -1,12 +1,41 @@
 -- ============================================================================
 -- 006_rollback_backend_reliability_hardening.sql
--- Safe additive rollback for 006_backend_reliability_hardening.sql
--- Note: Preserves PaymentReconciliations / ScheduledJobRuns data if non-empty unless manually cleared.
+-- Safe data-preserving rollback for 006_backend_reliability_hardening.sql
+--
+-- SAFETY GUARANTEES & MANUAL RECOVERY NOTES:
+-- 1. Refuses to drop dbo.PaymentReconciliations or dbo.ScheduledJobRuns if either
+--    contains rows (prevents accidental loss of financial/operational audit data).
+--    Export/archive or clear those tables manually before re-running if you
+--    intentionally want them removed.
+-- 2. Does NOT drop the 5 additive columns on dbo.PaymentWebhookEvents
+--    (AttemptCount, LastError, GatewayOrderId, GatewayPaymentId, GatewayRefundId
+--    plus DF_PWE_Attempts) so existing webhook history & retry metadata remain
+--    intact without blocking index/data recovery.
+-- 3. Stored procedures sp_ReserveInventoryForOrder, sp_ReleaseInventoryForOrder,
+--    and sp_ExpireStaleReservations remain at their 006 definitions (backward
+--    compatible with 005 callers since new parameters have defaults). To revert
+--    their exact SQL bodies to 005, re-apply 005_security_integrity_remediation.sql
+--    stored procedure batches manually after this script.
 -- ============================================================================
 
+:on error exit
 SET ANSI_NULLS ON;
 SET QUOTED_IDENTIFIER ON;
 SET NOCOUNT ON;
+GO
+
+IF OBJECT_ID(N'dbo.PaymentReconciliations', N'U') IS NOT NULL
+   AND EXISTS (SELECT 1 FROM dbo.PaymentReconciliations)
+BEGIN
+    THROW 50010, N'ROLLBACK_ABORTED: dbo.PaymentReconciliations contains rows. Archive and clear rows manually before dropping.', 1;
+END
+GO
+
+IF OBJECT_ID(N'dbo.ScheduledJobRuns', N'U') IS NOT NULL
+   AND EXISTS (SELECT 1 FROM dbo.ScheduledJobRuns)
+BEGIN
+    THROW 50011, N'ROLLBACK_ABORTED: dbo.ScheduledJobRuns contains rows. Archive and clear rows manually before dropping.', 1;
+END
 GO
 
 IF OBJECT_ID(N'dbo.sp_ConsumeInventoryForOrder', N'P') IS NOT NULL

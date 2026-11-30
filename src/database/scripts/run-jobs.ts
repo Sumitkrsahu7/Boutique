@@ -1,23 +1,10 @@
 import { closeDbPool } from "@/database/connection/pool";
+import { loadEnvLocalPreservingOverrides } from "@/database/connection/env-loader";
 import { logger } from "@/backend/config/logger";
 import { runReservationMaintenanceJob } from "@/database/repositories/commerce.repository";
 
-function loadLocalEnv(): void {
-  const presetDbName = process.env.DB_NAME;
-  if (typeof process.loadEnvFile === "function") {
-    try {
-      process.loadEnvFile(".env.local");
-    } catch {
-      // Optional in production when env is injected by process manager
-    }
-  }
-  if (presetDbName) {
-    process.env.DB_NAME = presetDbName;
-  }
-}
-
 async function main() {
-  loadLocalEnv();
+  loadEnvLocalPreservingOverrides();
   const batchSizeArg = Number(process.env.MAINTENANCE_BATCH_SIZE ?? "100");
   const batchSize = Number.isInteger(batchSizeArg) && batchSizeArg >= 10 ? batchSizeArg : 100;
 

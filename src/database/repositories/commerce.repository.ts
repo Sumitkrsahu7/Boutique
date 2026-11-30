@@ -14,7 +14,11 @@ import {
   percentToBasisPoints,
 } from "@/shared/utils/money";
 import {
+  classifyGatewayError,
   createRazorpayOrder,
+  createRazorpayRefund,
+  fetchRazorpayPaymentRefunds,
+  fetchRazorpayRefund,
   isRazorpayConfigured,
   verifyRazorpayPaymentSignature,
 } from "@/backend/integrations/razorpay";
@@ -1229,6 +1233,7 @@ export async function recordPaymentReconciliationTx(
             AND (
               (@GwPay IS NOT NULL AND GatewayPaymentId = @GwPay)
               OR (@GwRef IS NOT NULL AND GatewayRefundId = @GwRef)
+              OR (@GwPay IS NULL AND @GwRef IS NULL AND @RefundId IS NOT NULL AND RefundId = @RefundId AND Status IN ('OPEN', 'UNDER_REVIEW'))
             )
         )
         BEGIN
@@ -1250,10 +1255,15 @@ export async function recordPaymentReconciliationTx(
         BEGIN
           SELECT TOP 1 ReconciliationId FROM dbo.PaymentReconciliations
           WHERE IssueType = @IssueType
-            AND ((@GwPay IS NOT NULL AND GatewayPaymentId = @GwPay) OR (@GwRef IS NOT NULL AND GatewayRefundId = @GwRef));
+            AND (
+              (@GwPay IS NOT NULL AND GatewayPaymentId = @GwPay)
+              OR (@GwRef IS NOT NULL AND GatewayRefundId = @GwRef)
+              OR (@GwPay IS NULL AND @GwRef IS NULL AND @RefundId IS NOT NULL AND RefundId = @RefundId AND Status IN ('OPEN', 'UNDER_REVIEW'))
+            );
         END
       `);
-    return res.recordset[0]?.ReconciliationId ?? null;
+    const recId = res.recordset[0]?.ReconciliationId;
+    return recId !== undefined && recId !== null ? Number(recId) : null;
   } catch {
     return null;
   }
@@ -1683,10 +1693,14 @@ export async function finalizeRefundSettlementTx(
     targetStatus: "REFUNDED" | "FAILED" | "APPROVED";
     actorUserId?: number | null;
     remarks?: string | null;
+    expectedClaimUpdatedAtUtc?: Date | null;
   },
 ): Promise<{
   found: boolean;
   alreadyFinalized: boolean;
+  staleClaim?: boolean;
+  contradictionDetected?: boolean;
+  reconciliationId?: number | null;
   refundId?: number;
   orderId?: number;
   status?: string;
@@ -1720,6 +1734,8 @@ export async function finalizeRefundSettlementTx(
     RefundAmount: number;
     ReasonCode: string;
     RefundStatus: string;
+    RefundGatewayId: string | null;
+    RefundUpdatedAtUtc: Date;
     PaymentPaidAmount: number;
     OrderStatus: string;
     OrderPaidAmount: number;
@@ -1728,6 +1744,7 @@ export async function finalizeRefundSettlementTx(
   }>(`
       SELECT TOP 1
         r.RefundId, r.PaymentId, r.OrderId, r.RefundAmount, r.ReasonCode, r.Status AS RefundStatus,
+        r.GatewayRefundId AS RefundGatewayId, r.UpdatedAtUtc AS RefundUpdatedAtUtc,
         p.PaidAmount AS PaymentPaidAmount,
         o.Status AS OrderStatus, o.PaidAmount AS OrderPaidAmount, o.CouponId,
         cp.UserId AS CustomerUserId
@@ -1741,6 +1758,85 @@ export async function finalizeRefundSettlementTx(
   const row = lockedRes.recordset[0];
   if (!row) {
     return { found: false, alreadyFinalized: false };
+  }
+
+  // Stale worker fence: refuse to overwrite if another worker reclaimed or finalized the lease
+  if (params.expectedClaimUpdatedAtUtc) {
+    const claimedMs = params.expectedClaimUpdatedAtUtc.getTime();
+    const currentMs = new Date(row.RefundUpdatedAtUtc).getTime();
+    if (row.RefundStatus !== "PROCESSING" || Math.abs(currentMs - claimedMs) > 2) {
+      incrementMetric("refunds.stale_claim_blocked");
+      return {
+        found: true,
+        alreadyFinalized: false,
+        staleClaim: true,
+        refundId: row.RefundId,
+        orderId: row.OrderId,
+        status: row.RefundStatus,
+        fullOrderRefunded: row.OrderStatus === "REFUNDED",
+      };
+    }
+  }
+
+  // Contradictory gateway refund.failed arriving AFTER refund was already marked REFUNDED:
+  // Never discard silently and never auto-reverse settled financials without admin review.
+  if (row.RefundStatus === "REFUNDED" && params.targetStatus === "FAILED") {
+    const gwRef = params.gatewayRefundId ?? row.RefundGatewayId ?? null;
+    const existingRec = await new sql.Request(tx)
+      .input("RefId", sql.BigInt, row.RefundId)
+      .input("GwRef", sql.VarChar(100), gwRef).query<{ ReconciliationId: number }>(`
+        SELECT TOP 1 ReconciliationId
+        FROM dbo.PaymentReconciliations WITH (UPDLOCK, HOLDLOCK)
+        WHERE IssueType = 'OTHER'
+          AND ((@GwRef IS NOT NULL AND GatewayRefundId = @GwRef) OR (@GwRef IS NULL AND RefundId = @RefId))
+      `);
+
+    const rawRecId = existingRec.recordset[0]?.ReconciliationId;
+    let reconciliationId: number | null =
+      rawRecId !== undefined && rawRecId !== null ? Number(rawRecId) : null;
+    const isNewContradiction = reconciliationId === null;
+    if (isNewContradiction) {
+      reconciliationId = await recordPaymentReconciliationTx(tx, {
+        issueType: "OTHER",
+        orderId: row.OrderId,
+        paymentId: row.PaymentId,
+        refundId: row.RefundId,
+        gatewayRefundId: gwRef,
+        expectedAmount: row.RefundAmount,
+        internalAmount: row.RefundAmount,
+        recommendedAction:
+          "Gateway emitted refund.failed after local REFUNDED settlement. Verify payout on Razorpay and resolve/reissue manually.",
+        notes:
+          params.remarks ??
+          `Contradictory refund.failed arrived for REFUNDED row #${row.RefundId} (gw=${gwRef ?? "none"}).`,
+      });
+
+      const actorForFk = params.actorUserId ?? row.CustomerUserId;
+      await new sql.Request(tx)
+        .input("OrderId", sql.BigInt, row.OrderId)
+        .input("FromStatus", sql.VarChar(35), row.OrderStatus)
+        .input("UserId", sql.BigInt, actorForFk)
+        .input(
+          "Remarks",
+          sql.NVarChar(500),
+          `Contradictory gateway refund.failed for settled Refund #${row.RefundId}; flagged reconciliation #${reconciliationId ?? "new"}`,
+        ).query(`
+          INSERT INTO dbo.OrderStatusHistory (OrderId, FromStatus, ToStatus, ChangedByUserId, Remarks)
+          VALUES (@OrderId, @FromStatus, @FromStatus, @UserId, @Remarks)
+        `);
+    }
+
+    incrementMetric("refunds.contradictory_failure");
+    return {
+      found: true,
+      alreadyFinalized: false,
+      contradictionDetected: true,
+      reconciliationId,
+      refundId: row.RefundId,
+      orderId: row.OrderId,
+      status: row.RefundStatus,
+      fullOrderRefunded: row.OrderStatus === "REFUNDED",
+    };
   }
 
   if (row.RefundStatus === "REFUNDED" || row.RefundStatus === "REJECTED") {
@@ -1896,6 +1992,553 @@ export async function finalizeRefundSettlementTx(
     orderId: row.OrderId,
     status: "REFUNDED",
     fullOrderRefunded: isFullOrderRefund,
+  };
+}
+
+export type RefundReconcileResult =
+  | {
+      ok: true;
+      status: string;
+      alreadyFinalized?: boolean;
+      gatewayFound?: boolean;
+      gatewayStatus?: string;
+      gatewayRefundId?: string | null;
+      fullOrderRefunded?: boolean;
+      message?: string;
+    }
+  | {
+      ok: false;
+      code: string;
+      status: number;
+      message: string;
+      retryAfterSeconds?: number;
+      reconciliationId?: number | null;
+    };
+
+/**
+ * Atomic, fail-closed refund sync and retry orchestrator (Phase 2.1).
+ * 1. For RETRY_GATEWAY: acquires an exclusive leased PROCESSING claim under canonical DB locks (Orders -> Payments -> Refunds).
+ * 2. Outside DB locks: queries Razorpay; fails CLOSED on any lookup error (never proceeds to createRazorpayRefund blindly).
+ * 3. Only when Razorpay confirms no refund exists does RETRY_GATEWAY call createRazorpayRefund.
+ * 4. Fences final settlement against ClaimedAtUtc so stale crashed/slow workers cannot overwrite newer state.
+ */
+export async function executeRefundReconciliationWorkflow(params: {
+  refundId: number;
+  action: "SYNC_GATEWAY" | "RETRY_GATEWAY";
+  actorUserId: number;
+  staffProfileId: number | null;
+  notes?: string | null;
+  leaseSeconds?: number;
+}): Promise<RefundReconcileResult> {
+  const leaseSeconds = Math.max(5, Math.min(600, params.leaseSeconds ?? 120));
+  const correlationId = getCorrelationId() ?? null;
+
+  // Step 1: Lock Orders -> Payments -> Refunds and optionally acquire exclusive retry lease
+  const claimStep = await withTransaction(
+    async (tx) => {
+      const findRes = await new sql.Request(tx)
+        .input("RefId", sql.BigInt, params.refundId)
+        .query<{ OrderId: number }>(
+          "SELECT TOP 1 OrderId FROM dbo.Refunds WHERE RefundId = @RefId",
+        );
+      const targetOrderId = findRes.recordset[0]?.OrderId;
+      if (!targetOrderId) {
+        return {
+          kind: "ERROR" as const,
+          code: "NOT_FOUND",
+          httpStatus: 404,
+          message: "Refund request not found.",
+        };
+      }
+
+      const lockedRes = await new sql.Request(tx)
+        .input("OrderId", sql.BigInt, targetOrderId)
+        .input("RefId", sql.BigInt, params.refundId).query<{
+        RefundId: number;
+        PaymentId: number;
+        OrderId: number;
+        RefundAmount: number;
+        Status: string;
+        UpdatedAtUtc: Date;
+        Gateway: string;
+        GatewayRefundId: string | null;
+        GatewayPaymentId: string | null;
+        PaymentPaidAmount: number;
+      }>(`
+          SELECT TOP 1
+            r.RefundId, r.PaymentId, r.OrderId, r.RefundAmount, r.Status, r.UpdatedAtUtc,
+            p.Gateway, r.GatewayRefundId, pt.GatewayPaymentId, p.PaidAmount AS PaymentPaidAmount
+          FROM dbo.Orders o WITH (UPDLOCK, HOLDLOCK)
+          INNER JOIN dbo.Payments p WITH (UPDLOCK, HOLDLOCK) ON p.OrderId = o.OrderId
+          INNER JOIN dbo.Refunds r WITH (UPDLOCK, HOLDLOCK) ON r.PaymentId = p.PaymentId AND r.RefundId = @RefId
+          LEFT JOIN dbo.PaymentTransactions pt WITH (UPDLOCK, HOLDLOCK) ON pt.PaymentId = p.PaymentId AND pt.Status = 'CAPTURED'
+          WHERE o.OrderId = @OrderId
+        `);
+
+      const ref = lockedRes.recordset[0];
+      if (!ref) {
+        return {
+          kind: "ERROR" as const,
+          code: "NOT_FOUND",
+          httpStatus: 404,
+          message: "Refund request not found.",
+        };
+      }
+
+      if (ref.Status === "REFUNDED" || ref.Status === "REJECTED") {
+        return {
+          kind: "DONE" as const,
+          result: {
+            ok: true as const,
+            status: ref.Status,
+            alreadyFinalized: true,
+            gatewayRefundId: ref.GatewayRefundId,
+          },
+        };
+      }
+
+      if (!["PROCESSING", "APPROVED", "FAILED"].includes(ref.Status)) {
+        return {
+          kind: "ERROR" as const,
+          code: "INVALID_STATE",
+          httpStatus: 409,
+          message: `Refund in status ${ref.Status} cannot be reconciled here.`,
+        };
+      }
+
+      if (ref.Gateway === "IN_STORE") {
+        if (params.action === "RETRY_GATEWAY") {
+          const settled = await finalizeRefundSettlementTx(tx, {
+            refundId: ref.RefundId,
+            targetStatus: "REFUNDED",
+            actorUserId: params.actorUserId,
+            remarks: params.notes ?? "In-store refund reconciled",
+          });
+          return {
+            kind: "DONE" as const,
+            result: {
+              ok: true as const,
+              status: settled.status ?? "REFUNDED",
+              alreadyFinalized: settled.alreadyFinalized,
+              fullOrderRefunded: settled.fullOrderRefunded,
+            },
+          };
+        }
+        return {
+          kind: "ERROR" as const,
+          code: "GATEWAY_UNCONFIGURED",
+          httpStatus: 503,
+          message: "Razorpay gateway credentials are not configured.",
+        };
+      }
+
+      if (!isRazorpayConfigured()) {
+        return {
+          kind: "ERROR" as const,
+          code: "GATEWAY_UNCONFIGURED",
+          httpStatus: 503,
+          message: "Razorpay gateway credentials are not configured.",
+        };
+      }
+
+      if (params.action === "SYNC_GATEWAY") {
+        return {
+          kind: "PROCEED" as const,
+          ref,
+          claimedAtUtc: null as Date | null,
+          previousStatus: ref.Status,
+        };
+      }
+
+      // RETRY_GATEWAY requires an exclusive, unexpired PROCESSING lease
+      const ageMs = Date.now() - new Date(ref.UpdatedAtUtc).getTime();
+      if (ref.Status === "PROCESSING" && ageMs < leaseSeconds * 1000) {
+        incrementMetric("refunds.concurrent_retry_blocked");
+        return {
+          kind: "ERROR" as const,
+          code: "REFUND_RETRY_IN_PROGRESS",
+          httpStatus: 409,
+          retryAfterSeconds: Math.max(2, Math.ceil((leaseSeconds * 1000 - ageMs) / 1000)),
+          message:
+            "Another administrator is currently retrying this refund. Wait before re-syncing.",
+        };
+      }
+
+      const priorRes = await new sql.Request(tx)
+        .input("PayId", sql.BigInt, ref.PaymentId)
+        .input("RefId", sql.BigInt, ref.RefundId).query<{ TotalRefunded: number }>(`
+          SELECT COALESCE(SUM(RefundAmount), 0) AS TotalRefunded
+          FROM dbo.Refunds WITH (UPDLOCK, HOLDLOCK)
+          WHERE PaymentId = @PayId AND RefundId <> @RefId AND Status IN ('APPROVED', 'PROCESSING', 'REFUNDED')
+        `);
+      const priorPaise = parseInrToPaise(priorRes.recordset[0]?.TotalRefunded ?? 0);
+      const thisPaise = parseInrToPaise(ref.RefundAmount);
+      const paidPaise = parseInrToPaise(ref.PaymentPaidAmount);
+      if (priorPaise + thisPaise > paidPaise) {
+        return {
+          kind: "ERROR" as const,
+          code: "REFUND_EXCEEDS_PAID",
+          httpStatus: 409,
+          message: "Refund amount exceeds remaining captured payment headroom.",
+        };
+      }
+
+      const claimUpd = await new sql.Request(tx)
+        .input("RefId", sql.BigInt, ref.RefundId)
+        .input("StaffId", sql.BigInt, params.staffProfileId).query<{ UpdatedAtUtc: Date }>(`
+          UPDATE dbo.Refunds
+          SET Status = 'PROCESSING',
+              ApprovedByStaffId = COALESCE(@StaffId, ApprovedByStaffId),
+              UpdatedAtUtc = SYSUTCDATETIME()
+          OUTPUT INSERTED.UpdatedAtUtc
+          WHERE RefundId = @RefId
+        `);
+
+      return {
+        kind: "PROCEED" as const,
+        ref,
+        claimedAtUtc: claimUpd.recordset[0]!.UpdatedAtUtc,
+        previousStatus: ref.Status,
+      };
+    },
+    { isolation: "SERIALIZABLE", operationName: "refund_retry_claim" },
+  );
+
+  if (claimStep.kind === "DONE") return claimStep.result;
+  if (claimStep.kind === "ERROR") {
+    return {
+      ok: false,
+      code: claimStep.code,
+      status: claimStep.httpStatus,
+      message: claimStep.message,
+      retryAfterSeconds: claimStep.retryAfterSeconds,
+    };
+  }
+
+  const { ref, claimedAtUtc, previousStatus } = claimStep;
+
+  // Step 2: Query Razorpay OUTSIDE database locks and FAIL CLOSED on any lookup error.
+  let matchedGwRefund: { id: string; status: string } | null = null;
+  try {
+    if (ref.GatewayRefundId) {
+      const fetched = await fetchRazorpayRefund(ref.GatewayRefundId);
+      matchedGwRefund = { id: fetched.id, status: fetched.status };
+    }
+    if ((!matchedGwRefund || matchedGwRefund.status === "failed") && ref.GatewayPaymentId) {
+      const existingGwList = await fetchRazorpayPaymentRefunds(ref.GatewayPaymentId);
+      const refPaise = paiseToRazorpayInt(parseInrToPaise(ref.RefundAmount));
+      const matchByNote = existingGwList.find(
+        (g) => g.notes?.refundId === String(ref.RefundId) && g.status !== "failed",
+      );
+      const matchByAmt =
+        matchByNote ?? existingGwList.find((g) => g.amount === refPaise && g.status !== "failed");
+      if (matchByAmt) {
+        matchedGwRefund = { id: matchByAmt.id, status: matchByAmt.status };
+      } else if (!matchedGwRefund) {
+        const failedByNote = existingGwList.find((g) => g.notes?.refundId === String(ref.RefundId));
+        if (failedByNote) {
+          matchedGwRefund = { id: failedByNote.id, status: failedByNote.status };
+        }
+      }
+    }
+  } catch (lookupErr) {
+    incrementMetric("refunds.gateway_lookup_failed");
+    logger.error("razorpay_refund_lookup_failed", lookupErr, {
+      refundId: ref.RefundId,
+      action: params.action,
+      correlationId,
+    });
+
+    // Restore non-PROCESSING state only if our claim stamp still owns the row; always record reconciliation.
+    const recId = await withTransaction(
+      async (tx) => {
+        if (claimedAtUtc && previousStatus !== "PROCESSING") {
+          await new sql.Request(tx)
+            .input("RefId", sql.BigInt, ref.RefundId)
+            .input("PrevStatus", sql.VarChar(25), previousStatus)
+            .input("ClaimUtc", sql.DateTime2(3), claimedAtUtc).query(`
+              UPDATE dbo.Refunds
+              SET Status = @PrevStatus, UpdatedAtUtc = SYSUTCDATETIME()
+              WHERE RefundId = @RefId
+                AND Status = 'PROCESSING'
+                AND ABS(DATEDIFF(MILLISECOND, UpdatedAtUtc, @ClaimUtc)) <= 2
+            `);
+        }
+        return recordPaymentReconciliationTx(tx, {
+          issueType: "STUCK_REFUND",
+          orderId: ref.OrderId,
+          paymentId: ref.PaymentId,
+          refundId: ref.RefundId,
+          gatewayPaymentId: ref.GatewayPaymentId,
+          gatewayRefundId: ref.GatewayRefundId,
+          expectedAmount: ref.RefundAmount,
+          internalAmount: ref.RefundAmount,
+          recommendedAction:
+            "Razorpay lookup failed during refund reconciliation. Retry SYNC_GATEWAY once gateway connectivity recovers.",
+          notes: `Lookup failed (action=${params.action}, correlationId=${correlationId ?? "none"}). Failed closed without creating duplicate refund.`,
+        });
+      },
+      { isolation: "SERIALIZABLE", operationName: "refund_lookup_fail_closed" },
+    );
+
+    return {
+      ok: false,
+      code: "GATEWAY_LOOKUP_FAILED",
+      status: 502,
+      reconciliationId: recId,
+      message:
+        "Could not verify refund state with Razorpay. Failed safely without issuing a duplicate refund; retry SYNC_GATEWAY shortly.",
+    };
+  }
+
+  // Case 1: Confirmed refund exists on Razorpay
+  if (matchedGwRefund) {
+    if (matchedGwRefund.status === "processed") {
+      const settled = await withTransaction(
+        (tx) =>
+          finalizeRefundSettlementTx(tx, {
+            refundId: ref.RefundId,
+            gatewayRefundId: matchedGwRefund.id,
+            targetStatus: "REFUNDED",
+            actorUserId: params.actorUserId,
+            remarks: params.notes ?? "Synced existing processed Razorpay refund",
+            expectedClaimUpdatedAtUtc: claimedAtUtc,
+          }),
+        { isolation: "SERIALIZABLE", operationName: "refund_sync_processed" },
+      );
+      if (settled.staleClaim) {
+        return {
+          ok: false,
+          code: "STALE_CLAIM_CONFLICT",
+          status: 409,
+          message: "Refund state changed concurrently by a newer operation. Refresh and inspect.",
+        };
+      }
+      return {
+        ok: true,
+        status: settled.status ?? "REFUNDED",
+        alreadyFinalized: settled.alreadyFinalized,
+        fullOrderRefunded: settled.fullOrderRefunded,
+        gatewayRefundId: matchedGwRefund.id,
+      };
+    }
+
+    if (matchedGwRefund.status === "failed" && params.action === "SYNC_GATEWAY") {
+      const settled = await withTransaction(
+        (tx) =>
+          finalizeRefundSettlementTx(tx, {
+            refundId: ref.RefundId,
+            gatewayRefundId: matchedGwRefund.id,
+            targetStatus: "FAILED",
+            actorUserId: params.actorUserId,
+            remarks: "Razorpay reported existing refund failed during reconciliation",
+            expectedClaimUpdatedAtUtc: claimedAtUtc,
+          }),
+        { isolation: "SERIALIZABLE", operationName: "refund_sync_failed" },
+      );
+      if (settled.staleClaim) {
+        return {
+          ok: false,
+          code: "STALE_CLAIM_CONFLICT",
+          status: 409,
+          message: "Refund state changed concurrently by a newer operation. Refresh and inspect.",
+        };
+      }
+      return {
+        ok: true,
+        status: settled.status ?? "FAILED",
+        gatewayRefundId: matchedGwRefund.id,
+        gatewayFound: true,
+        gatewayStatus: "failed",
+      };
+    }
+
+    if (matchedGwRefund.status !== "failed") {
+      // Refund is still pending/created on Razorpay -> keep PROCESSING and attach GatewayRefundId safely
+      await withTransaction(
+        async (tx) => {
+          await new sql.Request(tx)
+            .input("RefId", sql.BigInt, ref.RefundId)
+            .input("GwRefId", sql.VarChar(100), matchedGwRefund.id).query(`
+              UPDATE dbo.Refunds
+              SET Status = CASE WHEN Status IN ('APPROVED', 'FAILED', 'PROCESSING') THEN 'PROCESSING' ELSE Status END,
+                  GatewayRefundId = COALESCE(GatewayRefundId, @GwRefId),
+                  UpdatedAtUtc = SYSUTCDATETIME()
+              WHERE RefundId = @RefId
+            `);
+        },
+        { isolation: "SERIALIZABLE", operationName: "refund_sync_pending" },
+      );
+
+      return {
+        ok: true,
+        status: "PROCESSING",
+        gatewayFound: true,
+        gatewayStatus: matchedGwRefund.status,
+        gatewayRefundId: matchedGwRefund.id,
+      };
+    }
+  }
+
+  // Case 2a: SYNC_GATEWAY confirmed no refund exists on Razorpay
+  if (params.action === "SYNC_GATEWAY") {
+    return {
+      ok: true,
+      status: ref.Status,
+      gatewayFound: false,
+      message: "No matching Razorpay refund found yet for this payment.",
+    };
+  }
+
+  // Case 2b: RETRY_GATEWAY confirmed no refund exists on Razorpay & holds exclusive claim
+  if (!ref.GatewayPaymentId) {
+    await withTransaction(
+      async (tx) => {
+        await new sql.Request(tx)
+          .input("RefId", sql.BigInt, ref.RefundId)
+          .input("PrevStatus", sql.VarChar(25), previousStatus)
+          .input("ClaimUtc", sql.DateTime2(3), claimedAtUtc).query(`
+            UPDATE dbo.Refunds
+            SET Status = @PrevStatus, UpdatedAtUtc = SYSUTCDATETIME()
+            WHERE RefundId = @RefId
+              AND Status = 'PROCESSING'
+              AND ABS(DATEDIFF(MILLISECOND, UpdatedAtUtc, @ClaimUtc)) <= 2
+          `);
+      },
+      { isolation: "SERIALIZABLE", operationName: "refund_missing_gw_payment_revert" },
+    );
+    return {
+      ok: false,
+      code: "MISSING_GATEWAY_PAYMENT",
+      status: 409,
+      message: "Captured Razorpay payment ID not found.",
+    };
+  }
+
+  let gw: { id: string; status: string };
+  try {
+    gw = await createRazorpayRefund({
+      gatewayPaymentId: ref.GatewayPaymentId,
+      amountPaise: paiseToRazorpayInt(parseInrToPaise(ref.RefundAmount)),
+      notes: { refundId: String(ref.RefundId), reason: params.notes ?? "Reconciled retry" },
+    });
+  } catch (createErr) {
+    const classified = classifyGatewayError(createErr);
+
+    if (!classified.isAmbiguous) {
+      const settledFail = await withTransaction(
+        (tx) =>
+          finalizeRefundSettlementTx(tx, {
+            refundId: ref.RefundId,
+            targetStatus: "FAILED",
+            actorUserId: params.actorUserId,
+            remarks: classified.message,
+            expectedClaimUpdatedAtUtc: claimedAtUtc,
+          }),
+        { isolation: "SERIALIZABLE", operationName: "refund_retry_clean_reject" },
+      );
+      if (settledFail.staleClaim) {
+        return {
+          ok: false,
+          code: "STALE_CLAIM_CONFLICT",
+          status: 409,
+          message: "Refund state changed concurrently while waiting on Razorpay.",
+        };
+      }
+      return {
+        ok: false,
+        code: classified.isRateLimited ? "GATEWAY_RATE_LIMITED" : "GATEWAY_REFUND_FAILED",
+        status: classified.isRateLimited ? 429 : 400,
+        retryAfterSeconds: classified.isRateLimited ? 5 : undefined,
+        message: classified.message,
+      };
+    }
+
+    // Ambiguous outcome (timeout / 5xx / network / invalid response / duplicate refund hint):
+    // Keep Status = 'PROCESSING' and record STUCK_REFUND reconciliation so no duplicate refund is attempted blindly.
+    const recId = await withTransaction(
+      (tx) =>
+        recordPaymentReconciliationTx(tx, {
+          issueType: "STUCK_REFUND",
+          orderId: ref.OrderId,
+          paymentId: ref.PaymentId,
+          refundId: ref.RefundId,
+          gatewayPaymentId: ref.GatewayPaymentId,
+          expectedAmount: ref.RefundAmount,
+          internalAmount: ref.RefundAmount,
+          recommendedAction:
+            "Gateway retry timed out or returned ambiguous response. Run SYNC_GATEWAY before retrying again.",
+          notes: `${classified.message} (correlationId=${correlationId ?? "none"})`,
+        }),
+      { isolation: "READ_COMMITTED", operationName: "refund_retry_flag_ambiguous" },
+    );
+
+    logger.error("razorpay_refund_retry_ambiguous", createErr, {
+      refundId: ref.RefundId,
+      correlationId,
+      isDuplicateHint: classified.isDuplicateRefund,
+    });
+
+    return {
+      ok: false,
+      code: classified.isRateLimited ? "GATEWAY_RATE_LIMITED" : "GATEWAY_REFUND_AMBIGUOUS",
+      status: classified.isRateLimited ? 429 : 504,
+      retryAfterSeconds: classified.isRateLimited ? 5 : undefined,
+      reconciliationId: recId,
+      message: classified.isRateLimited
+        ? "Razorpay rate-limited the refund retry. Wait before syncing or retrying again."
+        : "Gateway timed out or returned an ambiguous error during retry. Refund remains PROCESSING and was flagged for reconciliation.",
+    };
+  }
+
+  // Step 3: Settle REFUNDED only if our claim stamp is still authoritative
+  const settled = await withTransaction(
+    async (tx) => {
+      const outcome = await finalizeRefundSettlementTx(tx, {
+        refundId: ref.RefundId,
+        gatewayRefundId: gw.id,
+        targetStatus: "REFUNDED",
+        actorUserId: params.actorUserId,
+        remarks: params.notes ?? "Retried refund completed after gateway verification",
+        expectedClaimUpdatedAtUtc: claimedAtUtc,
+      });
+      if (outcome.staleClaim) {
+        await recordPaymentReconciliationTx(tx, {
+          issueType: "STUCK_REFUND",
+          orderId: ref.OrderId,
+          paymentId: ref.PaymentId,
+          refundId: ref.RefundId,
+          gatewayPaymentId: ref.GatewayPaymentId,
+          gatewayRefundId: gw.id,
+          expectedAmount: ref.RefundAmount,
+          gatewayAmount: ref.RefundAmount,
+          internalAmount: ref.RefundAmount,
+          recommendedAction:
+            "Stale retry worker completed Razorpay refund after claim was superseded. Inspect gateway for duplicate payout.",
+          notes: `Stale worker created ${gw.id} after claim timestamp changed (correlationId=${correlationId ?? "none"}).`,
+        });
+      }
+      return outcome;
+    },
+    { isolation: "SERIALIZABLE", operationName: "refund_retry_complete" },
+  );
+
+  if (settled.staleClaim) {
+    return {
+      ok: false,
+      code: "STALE_CLAIM_CONFLICT",
+      status: 409,
+      message:
+        "Retry lease expired before completion; refused to overwrite newer refund state and flagged discrepancy.",
+    };
+  }
+
+  return {
+    ok: true,
+    status: settled.status ?? "REFUNDED",
+    alreadyFinalized: settled.alreadyFinalized,
+    fullOrderRefunded: settled.fullOrderRefunded,
+    gatewayRefundId: gw.id,
   };
 }
 

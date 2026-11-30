@@ -1,15 +1,21 @@
-import fs from "node:fs";
-import path from "node:path";
 import crypto from "node:crypto";
+import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  assertIsolatedTestDatabase,
+  loadEnvLocalPreservingOverrides,
+} from "@/database/connection/env-loader";
 import { closeDbPool, getDbPool, sql } from "@/database/connection/pool";
 import { AppDatabaseError, withTransaction } from "@/database/connection/tx";
 import { clearEnvCacheForTest } from "@/backend/config/env";
 import * as razorpayIntegration from "@/backend/integrations/razorpay";
+import { GET as healthGet } from "@/app/api/health/route";
+import { POST as razorpayWebhookPost } from "@/app/api/webhooks/razorpay/route";
 import {
   captureVerifiedGatewayPaymentTx,
   checkoutCartAtomic,
   createPaymentOrderForCustomer,
+  executeRefundReconciliationWorkflow,
   expireStaleReservationsBestEffort,
   finalizeRefundSettlementTx,
   requestCustomerCancellation,
@@ -18,16 +24,11 @@ import {
 } from "@/database/repositories/commerce.repository";
 import { adjustInventoryStock } from "@/database/repositories/admin.repository";
 
-const presetDbName = process.env.DB_NAME;
-const envLocalPath = path.resolve(process.cwd(), ".env.local");
-if (fs.existsSync(envLocalPath) && typeof process.loadEnvFile === "function") {
-  process.loadEnvFile(envLocalPath);
-}
-if (presetDbName) {
-  process.env.DB_NAME = presetDbName;
-}
-
+loadEnvLocalPreservingOverrides();
 const hasDbPassword = Boolean(process.env.DB_PASSWORD);
+if (hasDbPassword) {
+  assertIsolatedTestDatabase();
+}
 
 describe.skipIf(!hasDbPassword)(
   "Backend Reliability & Concurrency Stress Suite (SQL Server)",
@@ -974,6 +975,503 @@ describe.skipIf(!hasDbPassword)(
       expect(resB).toBe("B_OK");
       // One of the two workers had to be picked as SQL Server victim (1205) and transparently retried
       expect(attemptsA + attemptsB).toBeGreaterThanOrEqual(3);
+    }, 20_000);
+
+    async function createCapturedRefundScenario(
+      tag: string,
+      opts: { refundStatus?: string; refundAmount?: number; gatewayRefundId?: string | null } = {},
+    ) {
+      const stock = await createCatalogProductAndStock(tag, 1, 2000);
+      const cust = await createTestCustomer(tag);
+      await upsertCartItem({
+        customerProfileId: cust.customerProfileId,
+        productVariantId: stock.productVariantId,
+        quantity: 1,
+      });
+      const order = await checkoutCartAtomic({
+        customerProfileId: cust.customerProfileId,
+        customerUserId: cust.userId,
+        idempotencyKey: `ref21-${tag}-${runId}`,
+        paymentOption: "FULL_PAYMENT",
+      });
+      createdOrderIds.push(order.orderId);
+
+      const fullPaise = Math.round(Number(order.expectedPayNow) * 100);
+      const rzpOrderId = `order_r21_${tag}_${runId}`;
+      const rzpPaymentId = `pay_r21_${tag}_${runId}`;
+      const orderSpy = vi.spyOn(razorpayIntegration, "createRazorpayOrder").mockResolvedValue({
+        id: rzpOrderId,
+        amount: fullPaise,
+        currency: "INR",
+      });
+      try {
+        await createPaymentOrderForCustomer({
+          customerProfileId: cust.customerProfileId,
+          orderId: order.orderId,
+          purpose: "FULL_PAYMENT",
+          idempotencyKey: `ref21-pay-${tag}-${runId}`,
+        });
+      } finally {
+        orderSpy.mockRestore();
+      }
+
+      const cap = await withTransaction(
+        (tx) =>
+          captureVerifiedGatewayPaymentTx(tx, {
+            source: "WEBHOOK",
+            razorpayOrderId: rzpOrderId,
+            razorpayPaymentId: rzpPaymentId,
+            gatewayMethod: "upi",
+            gatewayAmountPaise: fullPaise,
+            gatewayCurrency: "INR",
+          }),
+        "SERIALIZABLE",
+      );
+      expect(cap.ok).toBe(true);
+
+      const pool = await getDbPool();
+      const refundAmount = opts.refundAmount ?? 200;
+      const refundStatus = opts.refundStatus ?? "APPROVED";
+      const insRef = await pool
+        .request()
+        .input("PayId", sql.BigInt, order.paymentId)
+        .input("OrderId", sql.BigInt, order.orderId)
+        .input("StaffUid", sql.BigInt, staffUserId)
+        .input("StaffId", sql.BigInt, staffProfileId)
+        .input("Amt", sql.Decimal(12, 2), refundAmount)
+        .input("Status", sql.VarChar(25), refundStatus)
+        .input("GwRef", sql.VarChar(100), opts.gatewayRefundId ?? null).query<{
+        RefundId: number;
+      }>(`
+          INSERT INTO dbo.Refunds (PaymentId, OrderId, RequestedByUserId, ApprovedByStaffId, RefundAmount, ReasonCode, ReasonNotes, Status, GatewayRefundId)
+          OUTPUT INSERTED.RefundId
+          VALUES (@PayId, @OrderId, @StaffUid, @StaffId, @Amt, 'QUALITY_REMEDY', N'Phase 2.1 refund test', @Status, @GwRef)
+        `);
+      const refundId = Number(insRef.recordset[0]!.RefundId);
+      return {
+        orderId: order.orderId,
+        paymentId: order.paymentId,
+        refundId,
+        rzpPaymentId,
+        expectedPayNow: Number(order.expectedPayNow),
+        refundAmount,
+      };
+    }
+
+    it("prevents duplicate gateway refund on simultaneous RETRY_GATEWAY requests via atomic DB lease", async () => {
+      const scenario = await createCapturedRefundScenario("concurrent_retry", {
+        refundStatus: "FAILED",
+      });
+
+      const listSpy = vi
+        .spyOn(razorpayIntegration, "fetchRazorpayPaymentRefunds")
+        .mockImplementation(async () => {
+          await new Promise((r) => setTimeout(r, 80));
+          return [];
+        });
+      const createSpy = vi
+        .spyOn(razorpayIntegration, "createRazorpayRefund")
+        .mockResolvedValue({ id: `rfnd_conc_${runId}`, status: "processed" });
+
+      try {
+        const [r1, r2] = await Promise.all([
+          executeRefundReconciliationWorkflow({
+            refundId: scenario.refundId,
+            action: "RETRY_GATEWAY",
+            actorUserId: staffUserId,
+            staffProfileId,
+            notes: "Worker 1 retry",
+          }),
+          executeRefundReconciliationWorkflow({
+            refundId: scenario.refundId,
+            action: "RETRY_GATEWAY",
+            actorUserId: staffUserId,
+            staffProfileId,
+            notes: "Worker 2 retry",
+          }),
+        ]);
+
+        const okResults = [r1, r2].filter((r) => r.ok);
+        const failResults = [r1, r2].filter((r) => !r.ok);
+        expect(okResults).toHaveLength(1);
+        expect(failResults).toHaveLength(1);
+        expect(createSpy).toHaveBeenCalledTimes(1);
+
+        if (!failResults[0]!.ok) {
+          expect(failResults[0]!.status).toBe(409);
+          expect(failResults[0]!.code).toBe("REFUND_RETRY_IN_PROGRESS");
+        }
+
+        const pool = await getDbPool();
+        const refRow = await pool
+          .request()
+          .input("RefId", sql.BigInt, scenario.refundId)
+          .query<{ Status: string; GatewayRefundId: string | null }>(
+            "SELECT Status, GatewayRefundId FROM dbo.Refunds WHERE RefundId = @RefId",
+          );
+        expect(refRow.recordset[0]).toMatchObject({
+          Status: "REFUNDED",
+          GatewayRefundId: `rfnd_conc_${runId}`,
+        });
+      } finally {
+        listSpy.mockRestore();
+        createSpy.mockRestore();
+      }
+    }, 20_000);
+
+    it("fails closed on Razorpay lookup errors without invoking createRazorpayRefund and settles when lookup finds processed refund", async () => {
+      const scenario = await createCapturedRefundScenario("lookup_fail", {
+        refundStatus: "FAILED",
+      });
+
+      const listSpy = vi
+        .spyOn(razorpayIntegration, "fetchRazorpayPaymentRefunds")
+        .mockRejectedValueOnce(
+          Object.assign(new Error("Razorpay GET timeout"), { statusCode: 504 }),
+        );
+      const createSpy = vi.spyOn(razorpayIntegration, "createRazorpayRefund");
+
+      try {
+        const failedLookup = await executeRefundReconciliationWorkflow({
+          refundId: scenario.refundId,
+          action: "RETRY_GATEWAY",
+          actorUserId: staffUserId,
+          staffProfileId,
+        });
+
+        expect(failedLookup.ok).toBe(false);
+        if (!failedLookup.ok) {
+          expect(failedLookup.status).toBe(502);
+          expect(failedLookup.code).toBe("GATEWAY_LOOKUP_FAILED");
+          expect(failedLookup.reconciliationId).toBeGreaterThan(0);
+        }
+        expect(createSpy).not.toHaveBeenCalled();
+
+        const pool = await getDbPool();
+        const refAfterFail = await pool
+          .request()
+          .input("RefId", sql.BigInt, scenario.refundId)
+          .query<{ Status: string }>("SELECT Status FROM dbo.Refunds WHERE RefundId = @RefId");
+        expect(refAfterFail.recordset[0]?.Status).toBe("FAILED");
+
+        // Now gateway recovers and returns an existing processed refund for this RefundId
+        listSpy.mockResolvedValueOnce([
+          {
+            id: `rfnd_recovered_${runId}`,
+            amount: 20000,
+            status: "processed",
+            notes: { refundId: String(scenario.refundId) },
+          },
+        ]);
+
+        const recovered = await executeRefundReconciliationWorkflow({
+          refundId: scenario.refundId,
+          action: "RETRY_GATEWAY",
+          actorUserId: staffUserId,
+          staffProfileId,
+        });
+
+        expect(recovered.ok).toBe(true);
+        if (recovered.ok) {
+          expect(recovered.status).toBe("REFUNDED");
+          expect(recovered.gatewayRefundId).toBe(`rfnd_recovered_${runId}`);
+        }
+        expect(createSpy).not.toHaveBeenCalled();
+
+        const openRecs = await pool
+          .request()
+          .input("RefId", sql.BigInt, scenario.refundId)
+          .query<{ Cnt: number }>(
+            "SELECT COUNT(1) AS Cnt FROM dbo.PaymentReconciliations WHERE RefundId = @RefId AND Status IN ('OPEN', 'UNDER_REVIEW')",
+          );
+        expect(openRecs.recordset[0]?.Cnt).toBe(0);
+      } finally {
+        listSpy.mockRestore();
+        createSpy.mockRestore();
+      }
+    }, 20_000);
+
+    it("keeps PROCESSING + flags STUCK_REFUND on ambiguous createRazorpayRefund timeout and recovers expired crash leases safely", async () => {
+      const scenario = await createCapturedRefundScenario("crash_lease", {
+        refundStatus: "APPROVED",
+      });
+
+      const listSpy = vi
+        .spyOn(razorpayIntegration, "fetchRazorpayPaymentRefunds")
+        .mockResolvedValueOnce([]);
+      const createSpy = vi
+        .spyOn(razorpayIntegration, "createRazorpayRefund")
+        .mockRejectedValueOnce(
+          Object.assign(new Error("Gateway timeout"), { isGatewayTimeout: true, statusCode: 504 }),
+        );
+
+      try {
+        const ambiguousRes = await executeRefundReconciliationWorkflow({
+          refundId: scenario.refundId,
+          action: "RETRY_GATEWAY",
+          actorUserId: staffUserId,
+          staffProfileId,
+          leaseSeconds: 120,
+        });
+
+        expect(ambiguousRes.ok).toBe(false);
+        if (!ambiguousRes.ok) {
+          expect(ambiguousRes.status).toBe(504);
+          expect(ambiguousRes.code).toBe("GATEWAY_REFUND_AMBIGUOUS");
+          expect(ambiguousRes.reconciliationId).toBeGreaterThan(0);
+        }
+
+        // Unexpired PROCESSING lease blocks immediate blind retry
+        const blocked = await executeRefundReconciliationWorkflow({
+          refundId: scenario.refundId,
+          action: "RETRY_GATEWAY",
+          actorUserId: staffUserId,
+          staffProfileId,
+          leaseSeconds: 120,
+        });
+        expect(blocked.ok).toBe(false);
+        if (!blocked.ok) {
+          expect(blocked.status).toBe(409);
+          expect(blocked.code).toBe("REFUND_RETRY_IN_PROGRESS");
+        }
+
+        // Simulate worker crash & lease expiration (backdate UpdatedAtUtc by 180s)
+        const pool = await getDbPool();
+        await pool.request().input("RefId", sql.BigInt, scenario.refundId).query(`
+            UPDATE dbo.Refunds
+            SET UpdatedAtUtc = DATEADD(SECOND, -180, SYSUTCDATETIME())
+            WHERE RefundId = @RefId
+          `);
+
+        listSpy.mockResolvedValueOnce([]);
+        createSpy.mockResolvedValueOnce({ id: `rfnd_reclaimed_${runId}`, status: "processed" });
+
+        const reclaimed = await executeRefundReconciliationWorkflow({
+          refundId: scenario.refundId,
+          action: "RETRY_GATEWAY",
+          actorUserId: staffUserId,
+          staffProfileId,
+          leaseSeconds: 120,
+        });
+        expect(reclaimed.ok).toBe(true);
+        if (reclaimed.ok) {
+          expect(reclaimed.status).toBe("REFUNDED");
+          expect(reclaimed.gatewayRefundId).toBe(`rfnd_reclaimed_${runId}`);
+        }
+      } finally {
+        listSpy.mockRestore();
+        createSpy.mockRestore();
+      }
+    }, 20_000);
+
+    it("blocks stale workers via expectedClaimUpdatedAtUtc fence without overwriting newer state", async () => {
+      const scenario = await createCapturedRefundScenario("stale_fence", {
+        refundStatus: "PROCESSING",
+      });
+      const pool = await getDbPool();
+      const stampRes = await pool
+        .request()
+        .input("RefId", sql.BigInt, scenario.refundId)
+        .query<{ UpdatedAtUtc: Date }>(
+          "SELECT UpdatedAtUtc FROM dbo.Refunds WHERE RefundId = @RefId",
+        );
+      const staleClaimTime = new Date(stampRes.recordset[0]!.UpdatedAtUtc);
+
+      // Move row forward with a newer claim timestamp
+      await new Promise((r) => setTimeout(r, 30));
+      await pool
+        .request()
+        .input("RefId", sql.BigInt, scenario.refundId)
+        .query("UPDATE dbo.Refunds SET UpdatedAtUtc = SYSUTCDATETIME() WHERE RefundId = @RefId");
+
+      const staleAttempt = await withTransaction(
+        (tx) =>
+          finalizeRefundSettlementTx(tx, {
+            refundId: scenario.refundId,
+            gatewayRefundId: `rfnd_stale_${runId}`,
+            targetStatus: "REFUNDED",
+            actorUserId: staffUserId,
+            expectedClaimUpdatedAtUtc: staleClaimTime,
+          }),
+        "SERIALIZABLE",
+      );
+
+      expect(staleAttempt.found).toBe(true);
+      expect(staleAttempt.staleClaim).toBe(true);
+
+      const refAfter = await pool
+        .request()
+        .input("RefId", sql.BigInt, scenario.refundId)
+        .query<{ Status: string; GatewayRefundId: string | null }>(
+          "SELECT Status, GatewayRefundId FROM dbo.Refunds WHERE RefundId = @RefId",
+        );
+      expect(refAfter.recordset[0]).toMatchObject({
+        Status: "PROCESSING",
+        GatewayRefundId: null,
+      });
+    }, 20_000);
+
+    it("records idempotent OTHER reconciliation and preserves REFUNDED balance on contradictory refund.failed webhook", async () => {
+      const gwRefundId = `rfnd_contra_${runId}`;
+      const scenario = await createCapturedRefundScenario("contra_wh", {
+        refundStatus: "APPROVED",
+        refundAmount: 200,
+      });
+
+      const settled = await withTransaction(
+        (tx) =>
+          finalizeRefundSettlementTx(tx, {
+            refundId: scenario.refundId,
+            gatewayRefundId: gwRefundId,
+            targetStatus: "REFUNDED",
+            actorUserId: staffUserId,
+          }),
+        "SERIALIZABLE",
+      );
+      expect(settled.status).toBe("REFUNDED");
+
+      const pool = await getDbPool();
+      const beforeOrd = await pool
+        .request()
+        .input("OrderId", sql.BigInt, scenario.orderId)
+        .query<{ PaidAmount: number; Status: string }>(
+          "SELECT PaidAmount, Status FROM dbo.Orders WHERE OrderId = @OrderId",
+        );
+
+      const sendWebhook = async (eventId: string) => {
+        const rawBody = JSON.stringify({
+          event: "refund.failed",
+          payload: {
+            refund: {
+              entity: {
+                id: gwRefundId,
+                payment_id: scenario.rzpPaymentId,
+                amount: 20000,
+                status: "failed",
+              },
+            },
+          },
+        });
+        const signature = crypto
+          .createHmac("sha256", process.env.RAZORPAY_WEBHOOK_SECRET!)
+          .update(rawBody)
+          .digest("hex");
+        const req = new NextRequest("http://localhost:3000/api/webhooks/razorpay", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-razorpay-signature": signature,
+            "x-razorpay-event-id": eventId,
+          },
+          body: rawBody,
+        });
+        return razorpayWebhookPost(req);
+      };
+
+      const wh1 = await sendWebhook(`evt_contra_1_${runId}`);
+      expect(wh1.status).toBe(200);
+      const wh2 = await sendWebhook(`evt_contra_2_${runId}`);
+      expect(wh2.status).toBe(200);
+
+      const afterRef = await pool
+        .request()
+        .input("RefId", sql.BigInt, scenario.refundId)
+        .query<{ Status: string }>("SELECT Status FROM dbo.Refunds WHERE RefundId = @RefId");
+      expect(afterRef.recordset[0]?.Status).toBe("REFUNDED");
+
+      const afterOrd = await pool
+        .request()
+        .input("OrderId", sql.BigInt, scenario.orderId)
+        .query<{ PaidAmount: number; Status: string }>(
+          "SELECT PaidAmount, Status FROM dbo.Orders WHERE OrderId = @OrderId",
+        );
+      expect(afterOrd.recordset[0]).toEqual(beforeOrd.recordset[0]);
+
+      const recRows = await pool
+        .request()
+        .input("RefId", sql.BigInt, scenario.refundId)
+        .query<{ IssueType: string; Status: string }>(
+          "SELECT IssueType, Status FROM dbo.PaymentReconciliations WHERE RefundId = @RefId AND IssueType = 'OTHER'",
+        );
+      expect(recRows.recordset).toHaveLength(1);
+      expect(recRows.recordset[0]).toMatchObject({ IssueType: "OTHER", Status: "OPEN" });
+
+      const histRows = await pool
+        .request()
+        .input("OrderId", sql.BigInt, scenario.orderId)
+        .query<{ Remarks: string }>(
+          "SELECT Remarks FROM dbo.OrderStatusHistory WHERE OrderId = @OrderId AND Remarks LIKE N'Contradictory gateway refund.failed%'",
+        );
+      expect(histRows.recordset).toHaveLength(1);
+
+      // Also verify out-of-order refund.failed -> refund.processed settles properly on another row
+      const ooo = await createCapturedRefundScenario("ooo_refund", { refundStatus: "PROCESSING" });
+      await withTransaction(
+        (tx) =>
+          finalizeRefundSettlementTx(tx, {
+            refundId: ooo.refundId,
+            gatewayRefundId: `rfnd_ooo_f_${runId}`,
+            targetStatus: "FAILED",
+            actorUserId: staffUserId,
+          }),
+        "SERIALIZABLE",
+      );
+      const oooRecovered = await withTransaction(
+        (tx) =>
+          finalizeRefundSettlementTx(tx, {
+            refundId: ooo.refundId,
+            gatewayRefundId: `rfnd_ooo_ok_${runId}`,
+            targetStatus: "REFUNDED",
+            actorUserId: staffUserId,
+          }),
+        "SERIALIZABLE",
+      );
+      expect(oooRecovered.status).toBe("REFUNDED");
+    }, 25_000);
+
+    it("returns accurate RESERVATION_AND_PAYMENT_MAINTENANCE status and OPEN/UNDER_REVIEW counts from GET /api/health", async () => {
+      const jobRes = await runReservationMaintenanceJob({
+        batchSize: 10,
+        triggerSource: "HEALTH_INTEGRATION_TEST",
+      });
+      expect(jobRes.ok).toBe(true);
+      if (jobRes.jobRunId) createdJobRunIds.push(jobRes.jobRunId);
+
+      const scenario = await createCapturedRefundScenario("health_rec", {
+        refundStatus: "FAILED",
+      });
+      await withTransaction(
+        (tx) =>
+          new sql.Request(tx)
+            .input("OrderId", sql.BigInt, scenario.orderId)
+            .input("PayId", sql.BigInt, scenario.paymentId)
+            .input("RefId", sql.BigInt, scenario.refundId).query(`
+              INSERT INTO dbo.PaymentReconciliations (IssueType, OrderId, PaymentId, RefundId, Status, RecommendedAction)
+              VALUES
+                ('STUCK_REFUND', @OrderId, @PayId, @RefId, 'OPEN', N'Test OPEN item'),
+                ('OTHER', @OrderId, @PayId, @RefId, 'UNDER_REVIEW', N'Test UNDER_REVIEW item'),
+                ('OTHER', @OrderId, @PayId, @RefId, 'RESOLVED_REFUNDED', N'Resolved item should not count')
+            `),
+        "READ_COMMITTED",
+      );
+
+      const pool = await getDbPool();
+      const expectedOpenRes = await pool
+        .request()
+        .query<{ Cnt: number }>(
+          "SELECT COUNT(1) AS Cnt FROM dbo.PaymentReconciliations WHERE Status IN ('OPEN', 'UNDER_REVIEW')",
+        );
+
+      const res = await healthGet();
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.ok).toBe(true);
+      expect(body.database).toBe("connected");
+      expect(body.openReconciliationsCount).toBe(expectedOpenRes.recordset[0]!.Cnt);
+      expect(body.openReconciliationsCount).toBeGreaterThanOrEqual(2);
+      expect(body.maintenanceJob).toBeTruthy();
+      expect(body.maintenanceJob.status).toBe("SUCCEEDED");
+      expect(typeof body.maintenanceJob.lastRunAtUtc).toBe("string");
     }, 20_000);
   },
 );
