@@ -149,7 +149,9 @@ if ($portTcpOpen) {
 }
 
 # Step 4: Launch existing Next.js dev script cleanly with live log tailing
-$logsDir = Join-Path $root "storage\logs"
+# Write redirected dev logs in OS %TEMP% (outside the workspace) so Turbopack's file watcher
+# never treats Next.js stdout log writes as source changes and triggers an infinite HMR reload loop.
+$logsDir = Join-Path ([System.IO.Path]::GetTempPath()) "boutique-studio-dev-logs"
 if (-not (Test-Path -LiteralPath $logsDir -PathType Container)) {
     New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
 }

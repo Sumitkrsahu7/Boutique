@@ -1,3 +1,4 @@
+import { getEnv } from "@/backend/config/env";
 import {
   getCachedBusinessSettings,
   getCachedCategories,
@@ -5,6 +6,22 @@ import {
   type PublicBusinessSettings,
 } from "@/database/repositories/storefront.repository";
 import type { Locale } from "@/frontend/lib/i18n";
+
+export function getSafeAppUrl(): string {
+  try {
+    return getEnv().APP_URL;
+  } catch {
+    const raw = process.env.APP_URL?.trim();
+    if (raw) {
+      try {
+        return new URL(raw).toString().replace(/\/$/, "");
+      } catch {
+        // Fallback when APP_URL is unset or invalid during degraded rendering
+      }
+    }
+    return "http://localhost:3000";
+  }
+}
 
 export const FALLBACK_SETTINGS: PublicBusinessSettings = {
   brandNameEn: "Atelier [Brand Name]",

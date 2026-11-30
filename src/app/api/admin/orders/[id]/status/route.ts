@@ -80,7 +80,9 @@ export async function POST(req: NextRequest, context: { params: Promise<{ id: st
     } catch (err) {
       const msg = (err as Error).message;
       return apiError(
-        msg === "ADVANCE_PAYMENT_REQUIRED" ? "ADVANCE_PAYMENT_REQUIRED" : "INVALID_STATE_TRANSITION",
+        msg === "ADVANCE_PAYMENT_REQUIRED"
+          ? "ADVANCE_PAYMENT_REQUIRED"
+          : "INVALID_STATE_TRANSITION",
         msg === "ADVANCE_PAYMENT_REQUIRED"
           ? "Required advance payment must be captured before marking ready for pickup."
           : msg,

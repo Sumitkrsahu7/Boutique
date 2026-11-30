@@ -45,9 +45,11 @@ export async function POST(req: NextRequest) {
   }
 
   const saved = await withTransaction(async (tx) => {
-    const wRes = await new sql.Request(tx)
-      .input("CustId", sql.BigInt, auth.session.customerProfileId)
-      .query<{ WishlistId: number }>(`
+    const wRes = await new sql.Request(tx).input(
+      "CustId",
+      sql.BigInt,
+      auth.session.customerProfileId,
+    ).query<{ WishlistId: number }>(`
         IF NOT EXISTS (SELECT 1 FROM dbo.Wishlists WITH (UPDLOCK, HOLDLOCK) WHERE CustomerProfileId = @CustId)
           INSERT INTO dbo.Wishlists (CustomerProfileId) VALUES (@CustId);
         SELECT WishlistId FROM dbo.Wishlists WHERE CustomerProfileId = @CustId;
