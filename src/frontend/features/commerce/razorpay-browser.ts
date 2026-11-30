@@ -75,6 +75,15 @@ export async function initiateOnlinePayment(params: {
     };
   }
 
+  if (createRes.status === 409 && createJson?.error?.code === "PAYMENT_CREATION_IN_PROGRESS") {
+    return {
+      status: "ERROR",
+      message: isHi
+        ? "किसी अन्य टैब में भुगतान प्रारंभ किया जा रहा है। कृपया कुछ सेकंड बाद पुनः प्रयास करें।"
+        : "Payment setup is already in progress in another tab. Please retry in a few seconds.",
+    };
+  }
+
   if (!createRes.ok || !createJson?.ok) {
     return {
       status: "ERROR",

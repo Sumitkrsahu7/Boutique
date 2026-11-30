@@ -1,7 +1,15 @@
 import { getDbPool, sql } from "./pool";
-import { logger } from "@/backend/config/logger";
+import { incrementMetric, logger } from "@/backend/config/logger";
 
 export type IsolationMode = "READ_COMMITTED" | "SERIALIZABLE" | "REPEATABLE_READ";
+
+export interface TransactionOptions {
+  isolation?: IsolationMode;
+  maxRetries?: number;
+  deadlineMs?: number;
+  retrySafe?: boolean;
+  operationName?: string;
+}
 
 export class AppDatabaseError extends Error {
   public readonly code:
@@ -13,6 +21,7 @@ export class AppDatabaseError extends Error {
     | "ACCOUNT_LOCKED"
     | "CONSENT_REQUIRED"
     | "EMPTY_CART"
+    | "DB_BUSY"
     | "DB_ERROR";
 
   constructor(code: AppDatabaseError["code"], message: string) {
@@ -37,10 +46,15 @@ function toIsolationConstant(mode: IsolationMode): number {
 export function mapSqlError(err: unknown): AppDatabaseError {
   if (err instanceof AppDatabaseError) return err;
 
-  const num =
+  const topNum =
     typeof err === "object" && err !== null && "number" in err
       ? Number((err as { number: unknown }).number)
       : undefined;
+  const origNum =
+    typeof err === "object" && err !== null && "originalError" in err
+      ? Number((err as { originalError?: { number?: unknown } }).originalError?.number)
+      : undefined;
+  const num = Number.isFinite(topNum) ? topNum : Number.isFinite(origNum) ? origNum : undefined;
 
   if (num === 50001) {
     return new AppDatabaseError(
@@ -66,21 +80,56 @@ export function mapSqlError(err: unknown): AppDatabaseError {
       "Database integrity constraint prevented this change.",
     );
   }
+  if (num === 1205 || num === 1222) {
+    return new AppDatabaseError(
+      "DB_BUSY",
+      "Database concurrency conflict exceeded retries. Please retry shortly.",
+    );
+  }
 
   logger.error("unmapped_sql_error", err, { sqlErrorNumber: num });
   return new AppDatabaseError("DB_ERROR", "An unexpected database error occurred.");
 }
 
 const DEADLOCK_ERROR_NUMBER = 1205;
-const MAX_DEADLOCK_RETRIES = 2;
+const DEFAULT_MAX_DEADLOCK_RETRIES = 4;
+const DEFAULT_DEADLOCK_DEADLINE_MS = 20_000;
+const BASE_BACKOFF_MS = 35;
+const MAX_BACKOFF_CAP_MS = 600;
+
+export function isRetryableDeadlockError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  if ("number" in err && Number((err as { number: unknown }).number) === DEADLOCK_ERROR_NUMBER) {
+    return true;
+  }
+  const orig = (err as { originalError?: { number?: unknown } }).originalError;
+  if (orig && Number(orig.number) === DEADLOCK_ERROR_NUMBER) {
+    return true;
+  }
+  return false;
+}
+
+export function computeJitteredBackoffMs(attemptIndex: number): number {
+  const exp = Math.min(MAX_BACKOFF_CAP_MS, BASE_BACKOFF_MS * 2 ** attemptIndex);
+  return Math.max(10, Math.floor(Math.random() * exp));
+}
 
 export async function withTransaction<T>(
   fn: (tx: sql.Transaction) => Promise<T>,
-  isolation: IsolationMode = "READ_COMMITTED",
+  isolationOrOptions: IsolationMode | TransactionOptions = "READ_COMMITTED",
 ): Promise<T> {
+  const opts: TransactionOptions =
+    typeof isolationOrOptions === "string" ? { isolation: isolationOrOptions } : isolationOrOptions;
+  const isolation = opts.isolation ?? "READ_COMMITTED";
+  const maxRetries =
+    opts.retrySafe === false ? 0 : (opts.maxRetries ?? DEFAULT_MAX_DEADLOCK_RETRIES);
+  const deadlineAt = Date.now() + (opts.deadlineMs ?? DEFAULT_DEADLOCK_DEADLINE_MS);
+  const operationName = opts.operationName ?? "sql_transaction";
+
   const pool = await getDbPool();
 
-  for (let attempt = 0; attempt <= MAX_DEADLOCK_RETRIES; attempt++) {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const attemptStarted = Date.now();
     const tx = new sql.Transaction(pool);
     let begun = false;
 
@@ -89,6 +138,10 @@ export async function withTransaction<T>(
       begun = true;
       const result = await fn(tx);
       await tx.commit();
+      const durationMs = Date.now() - attemptStarted;
+      if (durationMs > 2500) {
+        logger.warn("slow_sql_transaction", { operationName, durationMs, isolation, attempt });
+      }
       return result;
     } catch (err) {
       if (begun) {
@@ -97,19 +150,36 @@ export async function withTransaction<T>(
         } catch (rbErr) {
           const msg = rbErr instanceof Error ? rbErr.message : "";
           if (!msg.includes("aborted") && !msg.includes("never started")) {
-            logger.error("sql_tx_rollback_failed", rbErr);
+            logger.error("sql_tx_rollback_failed", rbErr, { operationName });
           }
         }
       }
-      const sqlNum =
-        typeof err === "object" && err !== null && "number" in err
-          ? Number((err as { number: unknown }).number)
-          : undefined;
-      if (sqlNum === DEADLOCK_ERROR_NUMBER && attempt < MAX_DEADLOCK_RETRIES) {
-        logger.warn("sql_deadlock_retry", { attempt: attempt + 1, isolation });
-        await new Promise((r) => setTimeout(r, 25 * (attempt + 1)));
-        continue;
+
+      if (isRetryableDeadlockError(err)) {
+        const remainingMs = deadlineAt - Date.now();
+        if (attempt < maxRetries && remainingMs > 25) {
+          const delayMs = Math.min(computeJitteredBackoffMs(attempt), remainingMs - 10);
+          incrementMetric("db.deadlock.retries");
+          logger.warn("sql_deadlock_retry", {
+            operationName,
+            attempt: attempt + 1,
+            maxRetries,
+            delayMs,
+            isolation,
+          });
+          await new Promise((r) => setTimeout(r, delayMs));
+          continue;
+        }
+        incrementMetric("db.deadlock.exhausted");
+        logger.error("sql_deadlock_exhausted", err, {
+          operationName,
+          attempts: attempt + 1,
+          isolation,
+        });
+        throw mapSqlError(err);
       }
+
+      incrementMetric("db.tx.failed");
       if (
         err instanceof Error &&
         "preserveDomainError" in err &&

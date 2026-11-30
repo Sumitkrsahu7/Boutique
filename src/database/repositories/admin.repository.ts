@@ -411,11 +411,6 @@ export async function updateOrderStatusAdmin(params: {
     }
 
     if (params.toStatus === "CANCELLED" && row.Status !== "CANCELLED") {
-      await new sql.Request(tx)
-        .input("OrderId", sql.BigInt, params.orderId)
-        .input("PerformedByUserId", sql.BigInt, params.actorUserId)
-        .execute("dbo.sp_ReleaseInventoryForOrder");
-
       if (row.CouponId) {
         await new sql.Request(tx)
           .input("CouponId", sql.Int, row.CouponId)
@@ -423,6 +418,11 @@ export async function updateOrderStatusAdmin(params: {
             "UPDATE dbo.Coupons SET UsedCount = CASE WHEN UsedCount > 0 THEN UsedCount - 1 ELSE 0 END WHERE CouponId = @CouponId",
           );
       }
+
+      await new sql.Request(tx)
+        .input("OrderId", sql.BigInt, params.orderId)
+        .input("PerformedByUserId", sql.BigInt, params.actorUserId)
+        .execute("dbo.sp_ReleaseInventoryForOrder");
     }
 
     return { ok: true as const, fromStatus: row.Status, toStatus: params.toStatus };

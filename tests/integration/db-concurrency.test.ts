@@ -5,9 +5,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { closeDbPool, getDbPool, sql } from "@/database/connection/pool";
 import { AppDatabaseError, withTransaction } from "@/database/connection/tx";
 
+const presetDbName = process.env.DB_NAME;
 const envLocalPath = path.resolve(process.cwd(), ".env.local");
 if (fs.existsSync(envLocalPath) && typeof process.loadEnvFile === "function") {
   process.loadEnvFile(envLocalPath);
+}
+if (presetDbName) {
+  process.env.DB_NAME = presetDbName;
 }
 
 const hasDbPassword = Boolean(process.env.DB_PASSWORD);

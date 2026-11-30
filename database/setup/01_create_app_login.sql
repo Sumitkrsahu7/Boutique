@@ -134,6 +134,16 @@ BEGIN
     DENY DELETE ON dbo.Users TO [boutique_app];
     DENY DELETE ON dbo.CustomerProfiles TO [boutique_app];
     DENY DELETE ON dbo.StaffProfiles TO [boutique_app];
+    IF OBJECT_ID(N'dbo.PaymentReconciliations', N'U') IS NOT NULL
+    BEGIN
+        GRANT SELECT, INSERT, UPDATE ON dbo.PaymentReconciliations TO [boutique_app];
+        DENY DELETE ON dbo.PaymentReconciliations TO [boutique_app];
+    END
+    IF OBJECT_ID(N'dbo.ScheduledJobRuns', N'U') IS NOT NULL
+    BEGIN
+        GRANT SELECT, INSERT, UPDATE ON dbo.ScheduledJobRuns TO [boutique_app];
+        DENY DELETE ON dbo.ScheduledJobRuns TO [boutique_app];
+    END
 END
 GO
 

@@ -18,18 +18,79 @@ function getRazorpayClient(): Razorpay {
   });
 }
 
+const RAZORPAY_TIMEOUT_MS = 12_000;
+
+async function withGatewayTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        Object.assign(new Error(`Razorpay gateway timeout during ${label}`), {
+          isGatewayTimeout: true,
+        }),
+      );
+    }, RAZORPAY_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export function classifyGatewayError(err: unknown): {
+  isAmbiguous: boolean;
+  message: string;
+} {
+  if (typeof err === "object" && err !== null) {
+    if ("isGatewayTimeout" in err && (err as { isGatewayTimeout?: boolean }).isGatewayTimeout) {
+      return {
+        isAmbiguous: true,
+        message: "Razorpay gateway timed out; result unknown until reconciled.",
+      };
+    }
+    const statusCode =
+      "statusCode" in err ? Number((err as { statusCode?: unknown }).statusCode) : undefined;
+    if (statusCode !== undefined && Number.isFinite(statusCode)) {
+      if (statusCode >= 500) {
+        return {
+          isAmbiguous: true,
+          message: `Razorpay server returned ${statusCode}; result may need reconciliation.`,
+        };
+      }
+      if (statusCode >= 400 && statusCode < 500) {
+        return {
+          isAmbiguous: false,
+          message: "Razorpay rejected the request as invalid or unprocessable.",
+        };
+      }
+    }
+    const code = "code" in err ? String((err as { code?: unknown }).code) : "";
+    if (["ETIMEDOUT", "ECONNRESET", "EAI_AGAIN", "ENOTFOUND", "ECONNABORTED"].includes(code)) {
+      return { isAmbiguous: true, message: `Network error (${code}) communicating with Razorpay.` };
+    }
+  }
+  return {
+    isAmbiguous: true,
+    message: err instanceof Error ? err.message : "Unknown gateway communication error.",
+  };
+}
+
 export async function createRazorpayOrder(params: {
   amountPaise: number;
   receipt: string;
   notes?: Record<string, string>;
 }): Promise<{ id: string; amount: number; currency: string }> {
   const client = getRazorpayClient();
-  const created = await client.orders.create({
-    amount: params.amountPaise,
-    currency: "INR",
-    receipt: params.receipt,
-    notes: params.notes,
-  });
+  const created = await withGatewayTimeout(
+    client.orders.create({
+      amount: params.amountPaise,
+      currency: "INR",
+      receipt: params.receipt,
+      notes: params.notes,
+    }),
+    "orders.create",
+  );
   return {
     id: created.id,
     amount: Number(created.amount),
@@ -106,12 +167,89 @@ export async function createRazorpayRefund(params: {
   notes?: Record<string, string>;
 }): Promise<{ id: string; status: string }> {
   const client = getRazorpayClient();
-  const refund = await client.payments.refund(params.gatewayPaymentId, {
-    amount: params.amountPaise,
-    notes: params.notes,
-  });
+  const refund = await withGatewayTimeout(
+    client.payments.refund(params.gatewayPaymentId, {
+      amount: params.amountPaise,
+      notes: params.notes,
+    }),
+    "payments.refund",
+  );
   return {
     id: refund.id,
     status: refund.status ?? "processed",
   };
+}
+
+export async function fetchRazorpayRefund(gatewayRefundId: string): Promise<{
+  id: string;
+  payment_id?: string;
+  amount?: number;
+  status: string;
+}> {
+  const client = getRazorpayClient();
+  const refund = await withGatewayTimeout(client.refunds.fetch(gatewayRefundId), "refunds.fetch");
+  return {
+    id: refund.id,
+    payment_id: refund.payment_id,
+    amount: refund.amount !== undefined ? Number(refund.amount) : undefined,
+    status: refund.status ?? "pending",
+  };
+}
+
+export async function fetchRazorpayPaymentRefunds(
+  gatewayPaymentId: string,
+): Promise<Array<{ id: string; amount?: number; status: string; notes?: Record<string, string> }>> {
+  const client = getRazorpayClient();
+  const res = await withGatewayTimeout(
+    client.payments.fetchMultipleRefund(gatewayPaymentId, { count: 25 }),
+    "payments.fetchMultipleRefund",
+  );
+  const items =
+    (
+      res as {
+        items?: Array<{
+          id: string;
+          amount?: number;
+          status?: string;
+          notes?: Record<string, string>;
+        }>;
+      }
+    ).items ?? [];
+  return items.map((it) => ({
+    id: it.id,
+    amount: it.amount !== undefined ? Number(it.amount) : undefined,
+    status: it.status ?? "pending",
+    notes: it.notes,
+  }));
+}
+
+export async function fetchRazorpayOrderPayments(
+  gatewayOrderId: string,
+): Promise<
+  Array<{ id: string; amount: number; currency: string; status: string; method?: string }>
+> {
+  const client = getRazorpayClient();
+  const res = await withGatewayTimeout(
+    client.orders.fetchPayments(gatewayOrderId),
+    "orders.fetchPayments",
+  );
+  const items =
+    (
+      res as {
+        items?: Array<{
+          id: string;
+          amount: number;
+          currency: string;
+          status: string;
+          method?: string;
+        }>;
+      }
+    ).items ?? [];
+  return items.map((it) => ({
+    id: it.id,
+    amount: Number(it.amount),
+    currency: it.currency,
+    status: it.status,
+    method: it.method,
+  }));
 }

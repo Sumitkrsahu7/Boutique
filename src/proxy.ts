@@ -148,11 +148,20 @@ function applySecurityHeaders(res: NextResponse, pathname: string): NextResponse
   return res;
 }
 
+function resolveCorrelationId(request: NextRequest): string {
+  const incoming = request.headers.get("x-correlation-id")?.trim();
+  if (incoming && /^[a-zA-Z0-9._-]{8,64}$/.test(incoming)) {
+    return incoming;
+  }
+  return crypto.randomUUID();
+}
+
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
+  const correlationId = resolveCorrelationId(request);
 
   if (isCrossSiteApiMutation(request, pathname)) {
-    return applySecurityHeaders(
+    const blocked = applySecurityHeaders(
       NextResponse.json(
         {
           ok: false,
@@ -162,15 +171,24 @@ export function proxy(request: NextRequest) {
       ),
       pathname,
     );
+    blocked.headers.set("x-correlation-id", correlationId);
+    return blocked;
   }
 
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set("x-correlation-id", correlationId);
+
   if (BYPASS_PREFIXES.some((prefix) => pathname.startsWith(prefix)) || pathname.includes(".")) {
-    return applySecurityHeaders(NextResponse.next(), pathname);
+    const res = applySecurityHeaders(
+      NextResponse.next({ request: { headers: requestHeaders } }),
+      pathname,
+    );
+    res.headers.set("x-correlation-id", correlationId);
+    return res;
   }
 
   const firstSegment = pathname.split("/")[1] ?? "";
   if (LOCALES.has(firstSegment)) {
-    const requestHeaders = new Headers(request.headers);
     requestHeaders.set("x-boutique-locale", firstSegment);
     const res = NextResponse.next({ request: { headers: requestHeaders } });
     res.cookies.set("BOUTIQUE_LOCALE", firstSegment, {
@@ -179,6 +197,7 @@ export function proxy(request: NextRequest) {
       secure: process.env.NODE_ENV === "production",
       path: "/",
     });
+    res.headers.set("x-correlation-id", correlationId);
     return applySecurityHeaders(res, pathname);
   }
 
@@ -187,7 +206,9 @@ export function proxy(request: NextRequest) {
   const url = request.nextUrl.clone();
   url.pathname = pathname === "/" ? `/${targetLocale}` : `/${targetLocale}${pathname}`;
 
-  return applySecurityHeaders(NextResponse.redirect(url), url.pathname);
+  const redirected = applySecurityHeaders(NextResponse.redirect(url), url.pathname);
+  redirected.headers.set("x-correlation-id", correlationId);
+  return redirected;
 }
 
 export const config = {
