@@ -2,13 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { getDbPool, sql } from "@/database/connection/pool";
 import { withTransaction } from "@/database/connection/tx";
-import {
-  apiError,
-  apiOk,
-  getClientIp,
-  recordAuditLog,
-  requireCustomer,
-} from "@/backend/auth/guards";
+import { apiError, apiOk, getClientIp, recordAuditLog, requireCustomer } from "@/backend/auth/guards";
 import { revokeAllUserSessions } from "@/backend/auth/session";
 
 const ProfilePatchSchema = z.object({
