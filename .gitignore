@@ -1,0 +1,47 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.*
+
+# Next.js / Build / Caches
+.next/
+out/
+build/
+dist/
+coverage/
+playwright-report/
+test-results/
+.turbo/
+.cache/
+.eslintcache
+.prettier-cache
+tsconfig.tsbuildinfo
+
+# Environment variables & certificates (never commit real secrets)
+.env
+.env.*
+!.env.example
+!.env.sample
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local runtime media storage, uploaded user/catalog runtime assets & backups
+storage/private/*
+!storage/private/.gitkeep
+storage/public/*
+!storage/public/.gitkeep
+storage/logs/
+storage/deployment/
+public/images/uploads/
+*.bak
+*.log
+npm-debug.log*
+
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

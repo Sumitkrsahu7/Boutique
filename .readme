@@ -1,0 +1,183 @@
+# Atelier Boutique & Custom Design Studio Platform
+
+A full-stack, bilingual (**English & Hindi**) e-commerce, custom tailoring, and bespoke design studio platform for a women's fashion boutique in **New Delhi, India**, built with **Next.js 16 (App Router)** and **Microsoft SQL Server (`BoutiqueStudioDB`)**.
+
+---
+
+## Description
+
+This platform powers both a customer-facing boutique storefront (`/en`, `/hi`) and a role-protected operations portal (`/admin`) under strict **in-store pickup only** fulfillment rules. Customers can browse ready-made couture, order fabrics by the meter, book in-store or video consultations, maintain a versioned digital Measurement Book, collaborate with designers in the Custom Design Studio, approve itemized quotations, and pay configurable advances online via Razorpay before collecting orders at the boutique.
+
+All monetary and GST calculations use exact integer-paise (`bigint`) arithmetic to eliminate floating-point drift, and brand configuration (store name, address, GSTIN, advance percentages, and legal content) is managed directly in SQL Server.
+
+---
+
+## Features
+
+### Customer Storefront (`/en/*`, `/hi/*`)
+- **Bilingual Experience:** Full English (`/en`) and Hindi (`/hi`) locale routing, localized catalog content, and Indian numbering currency formatting (`₹`).
+- **Catalog & Fabrics:** Browse ready-made garments (`PIECE`) and fabrics sold by the meter (`0.25 m` increments), filter/sort products, view GST breakdowns, save items to wishlists, and submit reviews.
+- **Passwordless Authentication:** Mobile (`+91` E.164) and Email OTP sign-in backed by HMAC-SHA256 challenge hashes, resend cooldowns, and HttpOnly session cookies.
+- **Digital Measurement Book:** Multi-garment customer measurement profiles with versioned history and designer/customer confirmation tracking.
+- **Custom Design Studio:** Submit bespoke outfit briefs with private reference/sketch uploads (`JPEG`, `PNG`, `WEBP`, `PDF`), exchange messages with designers, and review/approve itemized quotations that convert directly into orders.
+- **Consultation Appointments:** Atomic slot booking for in-store (New Delhi) and online video consultations respecting studio business hours and holidays.
+- **Pickup Cart & Checkout:** Coupon support (`PERCENT` / `FLAT`), `ADVANCE` (configurable `15%`–`25%`) or `FULL_PAYMENT` options, idempotent checkout, and 30-minute atomic inventory reservations.
+
+### Payments & Refunds
+- **Razorpay Online Checkout:** Server-side INR order creation, browser checkout modal, and timing-safe HMAC-SHA256 signature verification.
+- **Webhook Reconciliation:** Timing-safe Razorpay webhook handler (`/api/webhooks/razorpay`) with persistent event deduplication and exact paise/currency validation.
+- **In-Store Balance Settlement:** Staff with `payments.record_offline` permission can record cash, UPI, or card balance payments at pickup before issuing a digital receipt.
+- **Refund Management:** Staff-approved refunds with Razorpay refund execution (`client.payments.refund`) and full audit logging.
+
+### Admin & Operations Portal (`/admin`)
+- **Authentication & RBAC:** Staff email + `scrypt` password login, optional TOTP MFA (AES-256-GCM encrypted secrets), and a **5-role × 31-permission** matrix (`SUPER_ADMIN`, `MANAGER`, `DESIGNER`, `TAILOR`, `ACCOUNTANT`).
+- **12 Workspace Modules:** Dashboard Overview & Integration Health, Orders & Production Stage Assignments, In-Store Pickup Verification Desk, Design Studio & Quotation Builder, Inventory Management, Appointments & Hours, Catalog/Media/CMS/Reviews, Customers & Measurements, Finance/Refunds/GST Reports, Staff & Role Governance, Business Settings, and Audit Logs.
+
+### Security & Performance
+- Strict bundle separation between customer storefront and `/admin` routes.
+- Origin/`Sec-Fetch-Site` CSRF protection, Content Security Policy (CSP), `X-Frame-Options: DENY`, `X-Robots-Tag: noindex, nofollow` on private/admin routes, and shared SQL Server rate limiting.
+- Magic-byte file validation and `sharp` WebP re-encoding (stripping EXIF/GPS metadata), with private customer attachments stored outside `public/` and streamed only to verified owners or authorized staff.
+
+---
+
+## Technologies Used
+
+| Layer | Technologies |
+|---|---|
+| **Framework & UI** | Next.js 16 (App Router), React 19, TypeScript 5.8, Tailwind CSS v4, Lucide Icons |
+| **Backend & Validation** | Next.js Route Handlers, Zod 4, Node.js `crypto` (`scrypt`, HMAC-SHA256, AES-256-GCM, TOTP) |
+| **Database** | Microsoft SQL Server (`BoutiqueStudioDB`), `mssql` (`^12.2.0`) / Tedious |
+| **Payments & Media** | Razorpay Node SDK (`^2.9.8`) + Checkout.js, Sharp (`^0.34.2`) |
+| **Testing & Quality** | Vitest (`^3.1.3`), ESLint 9, Prettier, `tsx` |
+| **Automation** | Windows PowerShell (`Start-Local.ps1`, `Deploy-Production.ps1`) |
+
+---
+
+## Project Structure
+
+```text
+├── database/           # SQL Server setup, migrations (63 tables, 3 views, 5 procs), seeds, backup/restore
+├── docs/               # Architecture, database ERD, API, security, deployment & admin user guides
+├── messages/           # Bilingual UI translation dictionaries (en.json, hi.json)
+├── public/             # Static public WebP catalog & editorial images
+├── scripts/            # Environment, DB, quality, deployment & asset generation scripts
+├── src/
+│   ├── admin/          # Isolated Admin UI components & 12-tab portal workspace
+│   ├── app/            # Next.js App Router pages ((storefront), (admin)) & API route handlers
+│   ├── backend/        # Auth, session, RBAC guards, env validation, Razorpay/storage/notification integrations
+│   ├── database/       # SQL connection pool, transaction helper, repositories & migration/seed scripts
+│   ├── frontend/       # Customer storefront components, feature modules, i18n & data helpers
+│   ├── shared/         # Integer-paise money math, IST date utilities, Zod schemas & shared types
+│   └── proxy.ts        # Security headers, CSP, CSRF check & EN/HI locale routing
+├── storage/            # Private uploaded design sketches & local deployment artifacts (gitignored)
+└── tests/              # Unit, security & SQL Server integration test suites
+```
+
+---
+
+## Prerequisites
+
+- **Node.js** 20+ and **npm**
+- **Microsoft SQL Server** (Developer Edition locally, or Azure SQL / hosted SQL Server for production) with TCP/IP enabled on port `1433` and Mixed Mode Authentication
+- **`sqlcmd`** CLI (for initial database & login creation)
+- *(Optional)* **Razorpay** merchant test/live keys for online checkout and webhooks
+
+---
+
+## Installation and Usage
+
+### 1. Database Setup (SQL Server)
+Create `BoutiqueStudioDB` and the least-privilege `boutique_app` runtime login:
+
+```powershell
+sqlcmd -S tcp:localhost,1433 -E -C -i database\setup\00_create_database.sql
+sqlcmd -S tcp:localhost,1433 -E -C -v APP_DB_PASSWORD="YourStrongDevPassword123!" -i database\setup\01_create_app_login.sql
+```
+
+### 2. Environment Configuration
+Copy `.env.example` to `.env.local` and configure required values:
+
+```powershell
+Copy-Item .env.example .env.local
+```
+
+Key variables in `.env.local`:
+- **Database:** `DB_SERVER`, `DB_PORT`, `DB_NAME=BoutiqueStudioDB`, `DB_USER=boutique_app`, `DB_PASSWORD`, `DB_ENCRYPT`, `DB_TRUST_SERVER_CERT` (`false` for remote SQL Server in production)
+- **Secrets (64-char hex):** `SESSION_SIGNING_SECRET`, `OTP_HMAC_SECRET`, `MFA_ENCRYPTION_KEY`
+- **Payments (Razorpay):** `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `NEXT_PUBLIC_RAZORPAY_KEY_ID`
+- **Dev OTP Helper:** `ALLOW_DEV_OTP_CONSOLE=true` *(development only; prints OTPs to server console when external SMS/Email adapters are unconfigured)*
+
+### 3. Install Dependencies, Migrate & Seed
+```powershell
+npm install
+npm run db:migrate
+npm run db:seed
+```
+
+### 4. Bootstrap First Super Admin
+```powershell
+$env:ADMIN_BOOTSTRAP_EMAIL="owner@your-domain.in"
+$env:ADMIN_BOOTSTRAP_PASSWORD="YourStrongAdminPassword#2026"
+npm run db:seed-admin
+```
+
+### 5. Run the Application
+```powershell
+# Development server (http://localhost:3000)
+npm run dev
+
+# Or use the managed Windows launcher (checks env, DB, starts server & opens browser)
+.\Start-Local.ps1
+```
+
+Storefront routes open at `/en` or `/hi`, and the Admin Portal is located at `/admin/login`.
+
+### 6. Production Build & Start
+```powershell
+npm run build
+npm run start
+```
+
+---
+
+## Testing & Code Quality
+
+```powershell
+npm run typecheck         # TypeScript check (tsc --noEmit)
+npm run lint              # ESLint check
+npm run format:check      # Prettier formatting check
+npm run test:unit         # Money/GST math, schemas & workflow unit tests
+npm run test:security     # Prod env/TLS guards, rate limits, CSRF & layer isolation tests
+npm run test:integration  # Live SQL Server concurrency, IDOR & workflow tests (requires DB_PASSWORD)
+npm test                  # Run all Vitest suites
+```
+
+---
+
+## Database Backup & Restore
+
+```powershell
+# Verified compressed backup
+sqlcmd -S tcp:localhost,1433 -E -C -v BACKUP_PATH="C:\SQLBackups\BoutiqueStudioDB.bak" -i database\backup_restore\backup_database.sql
+
+# Restore with automatic boutique_app login SID re-linking
+sqlcmd -S tcp:localhost,1433 -E -C -v BACKUP_PATH="C:\SQLBackups\BoutiqueStudioDB.bak" -i database\backup_restore\restore_database.sql
+```
+
+---
+
+## Integration Notes
+
+- **Active out of the box:** SQL Server (`BoutiqueStudioDB`), Razorpay Payments & Webhooks (when keys are configured), Local Disk + `sharp` image processing (`MEDIA_PROVIDER=LOCAL_DISK`), In-App Notifications (`dbo.Notifications`), and Staff-managed Video Consultation links (`VIDEO_PROVIDER=MANUAL_LINK`).
+- **Stubbed for future provider wiring:** External SMS OTP (`MSG91`, `TWILIO`), Transactional Email (`SMTP`, `RESEND`), WhatsApp Cloud API (`META_CLOUD`), Cloud Media (`S3`, `CLOUDINARY`), and `DAILY` video room creation.
+
+---
+
+## Documentation
+
+- Extended architecture & setup reference: [`README.md`](README.md)
+- Full documentation index: [`docs/README.md`](docs/README.md)
+- System documentation & API reference: [`docs/SYSTEM-DOCUMENTATION.md`](docs/SYSTEM-DOCUMENTATION.md)
+- Admin panel & RBAC guide: [`docs/ADMIN-PANEL-AND-SUPER-ADMIN-GUIDE.md`](docs/ADMIN-PANEL-AND-SUPER-ADMIN-GUIDE.md)
+- Security & backup guide: [`docs/SECURITY-AND-BACKUP-GUIDE.md`](docs/SECURITY-AND-BACKUP-GUIDE.md)
+- Production deployment runbook: [`Deploy-Production.ps1`](Deploy-Production.ps1) & [`docs/deployment/09-production-deployment-security-and-performance.md`](docs/deployment/09-production-deployment-security-and-performance.md)

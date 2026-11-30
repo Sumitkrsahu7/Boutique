@@ -1,0 +1,67 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ivory: #faf7f0;
+  --color-champagne: #f2e9dc;
+  --color-gold: #b89a62;
+  --color-burgundy: #651e35;
+  --color-charcoal: #292525;
+  --color-rose: #d8b7b5;
+  --font-serif: var(--font-cormorant), var(--font-devanagari), Georgia, serif;
+  --font-sans: var(--font-dm-sans), var(--font-devanagari), system-ui, -apple-system, sans-serif;
+}
+
+@layer base {
+  html {
+    background-color: #faf7f0;
+    color: #292525;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #faf7f0;
+    color: #292525;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
+    font-family: var(--font-serif);
+    letter-spacing: -0.01em;
+  }
+
+  /* Preserve Devanagari matra/ligature connections without negative or wide tracking */
+  :lang(hi) h1,
+  :lang(hi) h2,
+  :lang(hi) h3,
+  :lang(hi) h4,
+  :lang(hi) .font-display,
+  [lang="hi"] .tracking-wider,
+  [lang="hi"] .tracking-widest {
+    letter-spacing: normal;
+  }
+
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #651e35;
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
