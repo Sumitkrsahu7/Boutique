@@ -5,6 +5,7 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { LogOut, ShieldCheck, AlertTriangle, CheckCircle2, Menu, X } from "lucide-react";
 import { formatInr, parseInrToPaise } from "@/shared/utils/money";
+import { ConfirmDialog } from "@/frontend/components/ui/ConfirmDialog";
 import type { AdminOrderRow } from "./OrdersProductionSection";
 import type { AdminDesignReqRow } from "./StudioDesignerSection";
 import type { CatalogMetaState } from "./CatalogCmsSection";
@@ -12,19 +13,19 @@ import type { StaffListRow } from "./StaffSecuritySection";
 
 const OrdersProductionSection = dynamic(
   () => import("./OrdersProductionSection").then((m) => m.OrdersProductionSection),
-  { loading: () => <p className="text-xs text-[#292525]/60">Loading orders workspace...</p> },
+  { loading: () => <p className="text-xs text-[#575050]">Loading orders workspace...</p> },
 );
 const StudioDesignerSection = dynamic(
   () => import("./StudioDesignerSection").then((m) => m.StudioDesignerSection),
-  { loading: () => <p className="text-xs text-[#292525]/60">Loading design studio...</p> },
+  { loading: () => <p className="text-xs text-[#575050]">Loading design studio...</p> },
 );
 const CatalogCmsSection = dynamic(
   () => import("./CatalogCmsSection").then((m) => m.CatalogCmsSection),
-  { loading: () => <p className="text-xs text-[#292525]/60">Loading catalog &amp; CMS...</p> },
+  { loading: () => <p className="text-xs text-[#575050]">Loading catalog &amp; CMS...</p> },
 );
 const StaffSecuritySection = dynamic(
   () => import("./StaffSecuritySection").then((m) => m.StaffSecuritySection),
-  { loading: () => <p className="text-xs text-[#292525]/60">Loading staff &amp; security...</p> },
+  { loading: () => <p className="text-xs text-[#575050]">Loading staff &amp; security...</p> },
 );
 
 type AdminTab =
@@ -64,13 +65,17 @@ interface IntegrationHealthItem {
 interface DashboardResponse {
   summary: {
     FilteredOrdersCount: number;
-    FilteredRevenue: number;
-    ActiveOrdersCount: number;
-    AwaitingApprovalQuotesCount: number;
-    TotalCustomersCount: number;
-    TodaysAppointmentsCount: number;
-    LowStockVariantsCount: number;
-    PendingRefundsCount: number;
+    FilteredRevenue: number | null;
+    TodaysOrdersCount: number;
+    MonthlyOrdersCount: number;
+    TotalCapturedRevenue: number | null;
+    PendingQuotationsCount: number;
+    PendingAdvancesCount: number;
+    OrdersInProductionCount: number;
+    ReadyForPickupCount: number;
+    UpcomingAppointmentsCount: number;
+    LowStockProductsCount: number;
+    LowStockMaterialsCount: number;
   } | null;
   recentOrders: Array<{
     OrderId: number;
@@ -124,6 +129,8 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
     null,
   );
   const [mfaVerifyCode, setMfaVerifyCode] = useState("");
+  const [mfaRotatePassword, setMfaRotatePassword] = useState("");
+  const [mfaRotateTotp, setMfaRotateTotp] = useState("");
 
   // Orders
   const [orders, setOrders] = useState<AdminOrderRow[]>([]);
@@ -199,12 +206,61 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
   const [refunds, setRefunds] = useState<
     Array<{
       RefundId: number;
+      OrderId: number;
       OrderNumber: string;
       RefundAmount: number;
       ReasonCode: string;
+      ReasonNotes: string | null;
       Status: string;
+      GatewayRefundId: string | null;
     }>
   >([]);
+  const [reconciliationData, setReconciliationData] = useState<{
+    razorpayConfigured: boolean;
+    reconciliations: Array<{
+      ReconciliationId: number;
+      IssueType: string;
+      OrderNumber: string | null;
+      ExpectedAmount: number | null;
+      DifferenceAmount: number | null;
+      Status: string;
+      RecommendedAction: string | null;
+      Notes: string | null;
+    }>;
+    stuckRefunds: Array<{
+      RefundId: number;
+      OrderNumber: string;
+      RefundAmount: number;
+      Status: string;
+      GatewayRefundId: string | null;
+    }>;
+    failedWebhooks: Array<{
+      WebhookEventId: number;
+      ExternalEventId: string;
+      EventType: string;
+      AttemptCount: number;
+      LastError: string | null;
+    }>;
+    stuckPendingPayments: Array<{
+      PaymentId: number;
+      OrderNumber: string;
+      ExpectedAmount: number;
+      GatewayOrderId: string | null;
+    }>;
+  } | null>(null);
+  const [newRefundOrderId, setNewRefundOrderId] = useState("");
+  const [newRefundAmount, setNewRefundAmount] = useState("");
+  const [newRefundReason, setNewRefundReason] = useState<
+    "BOUTIQUE_CANCELLATION" | "LEGAL_EXCEPTION" | "DUPLICATE_CAPTURE" | "QUALITY_REMEDY" | "OTHER"
+  >("QUALITY_REMEDY");
+  const [newRefundNotes, setNewRefundNotes] = useState("");
+  const [pendingRefundConfirm, setPendingRefundConfirm] = useState<{
+    refundId: number;
+    orderNumber: string;
+    amount: number;
+    decision: "APPROVED" | "REJECTED";
+  } | null>(null);
+  const [reconNotes, setReconNotes] = useState<Record<number, string>>({});
   const [reports, setReports] = useState<{
     byChannel: Array<{
       OrderChannel: string;
@@ -285,6 +341,15 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fromDate, toDate]);
 
+  async function fetchJsonChecked(url: string) {
+    const res = await fetch(url);
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.ok) {
+      throw new Error(json?.error?.message ?? `Request failed (${res.status})`);
+    }
+    return json.data;
+  }
+
   async function loadTab(target: AdminTab) {
     setTab(target);
     setBanner(null);
@@ -295,55 +360,54 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
         const qs = new URLSearchParams();
         if (orderSearch) qs.set("q", orderSearch);
         if (orderStatusFilter) qs.set("status", orderStatusFilter);
-        const r = await fetch(`/api/admin/orders?${qs.toString()}`).then((x) => x.json());
-        if (r?.ok) setOrders(r.data);
+        const data = await fetchJsonChecked(`/api/admin/orders?${qs.toString()}`);
+        setOrders(data);
       }
       if (target === "studio" && can("design_requests.read")) {
-        const r = await fetch("/api/admin/design-requests").then((x) => x.json());
-        if (r?.ok) setDesignReqs(r.data);
+        setDesignReqs(await fetchJsonChecked("/api/admin/design-requests"));
       }
       if (target === "inventory" && can("inventory.read")) {
         const qs = invFilter ? `?type=${invFilter}` : "";
-        const r = await fetch(`/api/admin/inventory${qs}`).then((x) => x.json());
-        if (r?.ok) setInventory(r.data);
+        setInventory(await fetchJsonChecked(`/api/admin/inventory${qs}`));
       }
       if (target === "appointments" && can("appointments.read")) {
-        const r = await fetch("/api/admin/appointments").then((x) => x.json());
-        if (r?.ok) setAppointments(r.data);
+        setAppointments(await fetchJsonChecked("/api/admin/appointments"));
       }
       if (target === "catalog" && can("products.read")) {
-        const r = await fetch("/api/admin/catalog-meta").then((x) => x.json());
-        if (r?.ok) setCatalogMeta(r.data);
+        setCatalogMeta(await fetchJsonChecked("/api/admin/catalog-meta"));
       }
       if (target === "customers" && can("customers.read")) {
         const qs = custQuery ? `?q=${encodeURIComponent(custQuery)}` : "";
-        const r = await fetch(`/api/admin/customers${qs}`).then((x) => x.json());
-        if (r?.ok) setCustomers(r.data);
+        setCustomers(await fetchJsonChecked(`/api/admin/customers${qs}`));
       }
       if (target === "finance") {
         if (can("payments.read")) {
-          const r1 = await fetch("/api/admin/refunds").then((x) => x.json());
-          if (r1?.ok) setRefunds(r1.data);
+          const [refList, recon] = await Promise.all([
+            fetchJsonChecked("/api/admin/refunds"),
+            fetchJsonChecked("/api/admin/reconciliations"),
+          ]);
+          setRefunds(refList);
+          setReconciliationData(recon);
         }
         if (can("reports.read")) {
-          const r2 = await fetch("/api/admin/reports").then((x) => x.json());
-          if (r2?.ok) setReports(r2.data);
+          setReports(await fetchJsonChecked("/api/admin/reports"));
         }
       }
       if (target === "staff" && can("staff.manage")) {
-        const r = await fetch("/api/admin/staff").then((x) => x.json());
-        if (r?.ok) setStaffList(r.data);
+        setStaffList(await fetchJsonChecked("/api/admin/staff"));
       }
       if (target === "settings" && can("settings.manage")) {
-        const r = await fetch("/api/admin/settings").then((x) => x.json());
-        if (r?.ok) setSettings(r.data);
+        setSettings(await fetchJsonChecked("/api/admin/settings"));
       }
       if (target === "audit" && can("audit_logs.read")) {
-        const r = await fetch("/api/admin/audit-logs").then((x) => x.json());
-        if (r?.ok) setAuditLogs(r.data);
+        setAuditLogs(await fetchJsonChecked("/api/admin/audit-logs"));
       }
-    } catch {
-      setBanner("Could not load section data due to a network or server error.");
+    } catch (err) {
+      setBanner(
+        err instanceof Error
+          ? err.message
+          : "Could not load section data due to a network or server error.",
+      );
     }
   }
 
@@ -455,6 +519,48 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
     }
   }
 
+  async function handleCreateRefund(e: React.FormEvent) {
+    e.preventDefault();
+    const orderId = Number(newRefundOrderId);
+    const refundAmount = Number(newRefundAmount);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      setBanner("Please enter a valid positive numeric Order ID.");
+      return;
+    }
+    if (!Number.isFinite(refundAmount) || refundAmount <= 0) {
+      setBanner("Refund amount must be greater than zero.");
+      return;
+    }
+    if (newRefundNotes.trim().length < 3) {
+      setBanner("Please enter brief refund justification notes (at least 3 characters).");
+      return;
+    }
+    try {
+      const res = await fetch("/api/admin/refunds", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orderId,
+          refundAmount,
+          reasonCode: newRefundReason,
+          reasonNotes: newRefundNotes.trim(),
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.ok) {
+        setBanner(json?.error?.message ?? "Could not create refund request.");
+        return;
+      }
+      setNewRefundOrderId("");
+      setNewRefundAmount("");
+      setNewRefundNotes("");
+      setBanner(`Refund request #${json.data.refundId} created in ${json.data.status}.`);
+      await loadTab("finance");
+    } catch {
+      setBanner("Network error while creating refund request.");
+    }
+  }
+
   async function handleRefundDecision(refundId: number, decision: "APPROVED" | "REJECTED") {
     try {
       const res = await fetch("/api/admin/refunds", {
@@ -475,6 +581,56 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
       await loadTab("finance");
     } catch {
       setBanner("Network error while processing refund decision.");
+    }
+  }
+
+  async function handleRefundReconcile(refundId: number, action: "SYNC_GATEWAY" | "RETRY_GATEWAY") {
+    try {
+      const res = await fetch("/api/admin/refunds", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          refundId,
+          action,
+          notes: `Triggered by ${staff.employeeCode}`,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      setBanner(
+        res.ok && json?.ok
+          ? `Refund #${refundId} reconciled: ${json.data.status}`
+          : (json?.error?.message ?? "Gateway sync/retry failed."),
+      );
+      await loadTab("finance");
+    } catch {
+      setBanner("Network error while reconciling refund with gateway.");
+    }
+  }
+
+  async function handleResolveReconciliation(
+    reconciliationId: number,
+    status: "UNDER_REVIEW" | "RESOLVED_REFUNDED" | "RESOLVED_ADJUSTED" | "DISMISSED",
+  ) {
+    const notes = (reconNotes[reconciliationId] ?? `Reviewed by ${staff.employeeCode}`).trim();
+    if (notes.length < 3) {
+      setBanner("Please enter at least 3 characters in the reconciliation note.");
+      return;
+    }
+    try {
+      const res = await fetch("/api/admin/reconciliations", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reconciliationId, status, notes }),
+      });
+      const json = await res.json().catch(() => null);
+      setBanner(
+        res.ok && json?.ok
+          ? `Reconciliation #${reconciliationId} marked ${status}.`
+          : (json?.error?.message ?? "Could not update reconciliation status."),
+      );
+      await loadTab("finance");
+    } catch {
+      setBanner("Network error while updating reconciliation record.");
     }
   }
 
@@ -524,12 +680,28 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
   }
 
   async function handleStartMfaEnrollment() {
-    const res = await fetch("/api/admin/auth/mfa", { method: "POST" });
+    if (mfaState?.mfaEnabled && (!mfaRotatePassword || !/^\d{6}$/.test(mfaRotateTotp.trim()))) {
+      setBanner(
+        "To rotate an active authenticator secret, enter your current password and active 6-digit TOTP code first.",
+      );
+      return;
+    }
+    const res = await fetch("/api/admin/auth/mfa", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        mfaState?.mfaEnabled
+          ? { currentPassword: mfaRotatePassword, currentTotpCode: mfaRotateTotp.trim() }
+          : {},
+      ),
+    });
     const json = await res.json().catch(() => null);
     if (!res.ok || !json?.ok) {
       setBanner(json?.error?.message ?? "Could not start MFA enrollment.");
       return;
     }
+    setMfaRotatePassword("");
+    setMfaRotateTotp("");
     setMfaSetup(json.data);
     setBanner(
       "Authenticator secret generated. Scan or enter the secret below and confirm with a 6-digit code.",
@@ -673,26 +845,6 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
         </aside>
 
         <div className="min-w-0 flex-1 px-4 py-5 sm:px-6 lg:px-8 lg:py-6">
-          <nav
-            aria-label="Quick section tabs"
-            className="mb-5 flex gap-2 overflow-x-auto border-b border-[#B89A62]/25 pb-3 lg:hidden"
-          >
-            {navItems.map((n) => (
-              <button
-                key={n.key}
-                type="button"
-                onClick={() => loadTab(n.key)}
-                className={`min-h-11 shrink-0 border px-3 text-xs font-medium whitespace-nowrap transition-colors ${
-                  tab === n.key
-                    ? "border-[#651E35] bg-[#651E35] text-white"
-                    : "border-[#B89A62]/40 bg-white text-[#292525]"
-                }`}
-              >
-                {n.label}
-              </button>
-            ))}
-          </nav>
-
           {banner && (
             <div
               role="status"
@@ -745,24 +897,33 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                   {[
                     {
-                      label: "Revenue (Filtered)",
-                      val: formatInr(parseInrToPaise(dashboard.summary.FilteredRevenue), "en"),
+                      label:
+                        dashboard.summary.FilteredRevenue !== null
+                          ? "Revenue (Filtered)"
+                          : "Ready For Pickup",
+                      val:
+                        dashboard.summary.FilteredRevenue !== null
+                          ? formatInr(parseInrToPaise(dashboard.summary.FilteredRevenue), "en")
+                          : String(dashboard.summary.ReadyForPickupCount ?? 0),
                     },
                     {
-                      label: "Active Production Orders",
-                      val: String(dashboard.summary.ActiveOrdersCount),
+                      label: "Orders In Production",
+                      val: String(dashboard.summary.OrdersInProductionCount ?? 0),
                     },
                     {
-                      label: "Open Custom Quotes",
-                      val: String(dashboard.summary.AwaitingApprovalQuotesCount),
+                      label: "Pending Custom Quotes",
+                      val: String(dashboard.summary.PendingQuotationsCount ?? 0),
                     },
                     {
-                      label: "Low Stock Variants",
-                      val: String(dashboard.summary.LowStockVariantsCount),
+                      label: "Low Stock Alerts",
+                      val: String(
+                        Number(dashboard.summary.LowStockProductsCount ?? 0) +
+                          Number(dashboard.summary.LowStockMaterialsCount ?? 0),
+                      ),
                     },
                   ].map((k) => (
                     <div key={k.label} className="border border-[#B89A62]/35 bg-white p-5">
-                      <p className="text-xs text-[#292525]/65 uppercase">{k.label}</p>
+                      <p className="text-xs text-[#575050] uppercase">{k.label}</p>
                       <p className="mt-2 font-serif text-3xl font-semibold text-[#651E35]">
                         {k.val}
                       </p>
@@ -771,32 +932,34 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
                 </div>
               )}
 
-              <div className="border border-[#B89A62]/35 bg-white p-6">
-                <h2 className="font-serif text-xl font-medium text-[#292525]">
-                  External Integrations Readiness
-                </h2>
-                <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
-                  {dashboard.integrations.map((intg) => (
-                    <div key={intg.key} className="border border-[#F2E9DC] bg-[#FAF7F0] p-3">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold">{intg.label}</span>
-                        <span
-                          className={`px-2 py-0.5 text-[10px] font-bold ${
-                            intg.ready
-                              ? "bg-emerald-100 text-emerald-800"
-                              : intg.status === "NOT_IMPLEMENTED"
-                                ? "bg-slate-200 text-slate-800"
-                                : "bg-amber-100 text-amber-800"
-                          }`}
-                        >
-                          {intg.status ?? intg.mode}
-                        </span>
+              {dashboard.integrations.length > 0 && (
+                <div className="border border-[#B89A62]/35 bg-white p-6">
+                  <h2 className="font-serif text-xl font-medium text-[#292525]">
+                    External Integrations Readiness
+                  </h2>
+                  <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+                    {dashboard.integrations.map((intg) => (
+                      <div key={intg.key} className="border border-[#F2E9DC] bg-[#FAF7F0] p-3">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold">{intg.label}</span>
+                          <span
+                            className={`px-2 py-0.5 text-[10px] font-bold ${
+                              intg.ready
+                                ? "bg-emerald-100 text-emerald-800"
+                                : intg.status === "NOT_IMPLEMENTED"
+                                  ? "bg-slate-200 text-slate-800"
+                                  : "bg-amber-100 text-amber-800"
+                            }`}
+                          >
+                            {intg.status ?? intg.mode}
+                          </span>
+                        </div>
+                        <p className="mt-1.5 text-[#575050]">{intg.note}</p>
                       </div>
-                      <p className="mt-1.5 text-[#292525]/70">{intg.note}</p>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div className="grid gap-6 lg:grid-cols-2">
                 <div className="border border-[#B89A62]/35 bg-white p-5 text-xs">
@@ -854,13 +1017,38 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
                       : ""}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleStartMfaEnrollment}
-                  className="min-h-11 border border-[#651E35] px-4 font-medium text-[#651E35] uppercase hover:bg-[#651E35] hover:text-white"
-                >
-                  {mfaState.mfaEnabled ? "Rotate TOTP Secret" : "Enroll Authenticator MFA"}
-                </button>
+                <div className="flex flex-wrap items-end gap-2">
+                  {mfaState.mfaEnabled && (
+                    <>
+                      <input
+                        type="password"
+                        aria-label="Current password to rotate MFA"
+                        placeholder="Current Password"
+                        value={mfaRotatePassword}
+                        onChange={(e) => setMfaRotatePassword(e.target.value)}
+                        className="h-11 border border-[#B89A62]/60 px-2.5"
+                      />
+                      <input
+                        inputMode="numeric"
+                        maxLength={6}
+                        aria-label="Active 6-digit authenticator code"
+                        placeholder="Current 6-digit code"
+                        value={mfaRotateTotp}
+                        onChange={(e) =>
+                          setMfaRotateTotp(e.target.value.replace(/\D/g, "").slice(0, 6))
+                        }
+                        className="h-11 w-40 border border-[#B89A62]/60 px-2.5 font-mono"
+                      />
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleStartMfaEnrollment}
+                    className="min-h-11 border border-[#651E35] px-4 font-medium text-[#651E35] uppercase hover:bg-[#651E35] hover:text-white"
+                  >
+                    {mfaState.mfaEnabled ? "Rotate TOTP Secret" : "Enroll Authenticator MFA"}
+                  </button>
+                </div>
               </div>
 
               {mfaSetup && (
@@ -873,7 +1061,7 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
                     <p className="mt-1 break-all bg-[#FAF7F0] p-2 font-mono text-[11px]">
                       {mfaSetup.secretBase32}
                     </p>
-                    <p className="mt-1 break-all text-[11px] text-[#292525]/65">
+                    <p className="mt-1 break-all text-[11px] text-[#575050]">
                       URI: {mfaSetup.otpauthUri}
                     </p>
                   </div>
@@ -928,46 +1116,56 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
                 authorized role.
               </p>
               <div>
-                <label className="block font-medium uppercase">Pickup Reference *</label>
+                <label htmlFor="pkp-ref" className="block font-medium uppercase">
+                  Pickup Reference *
+                </label>
                 <input
+                  id="pkp-ref"
                   required
                   value={pickupRef}
                   onChange={(e) => setPickupRef(e.target.value)}
                   placeholder="PKP-2026-123456"
-                  className="mt-1 h-10 w-full border border-[#B89A62]/50 px-3 uppercase"
+                  className="mt-1 h-11 w-full border border-[#B89A62]/50 px-3 uppercase"
                 />
               </div>
               <div>
-                <label className="block font-medium uppercase">6-Digit Pickup Code *</label>
+                <label htmlFor="pkp-code" className="block font-medium uppercase">
+                  6-Digit Pickup Code *
+                </label>
                 <input
+                  id="pkp-code"
                   required
                   pattern="\d{6}"
                   maxLength={6}
                   value={pickupCode}
                   onChange={(e) => setPickupCode(e.target.value)}
-                  className="mt-1 h-10 w-full border border-[#B89A62]/50 px-3 font-mono"
+                  className="mt-1 h-11 w-full border border-[#B89A62]/50 px-3 font-mono"
                 />
               </div>
               <div>
-                <label className="block font-medium uppercase">Collector Name (Optional)</label>
+                <label htmlFor="pkp-auth" className="block font-medium uppercase">
+                  Collector Name (Optional)
+                </label>
                 <input
+                  id="pkp-auth"
                   value={authPerson}
                   onChange={(e) => setAuthPerson(e.target.value)}
-                  className="mt-1 h-10 w-full border border-[#B89A62]/50 px-3"
+                  className="mt-1 h-11 w-full border border-[#B89A62]/50 px-3"
                 />
               </div>
               <div>
-                <label className="block font-medium uppercase">
+                <label htmlFor="pkp-method" className="block font-medium uppercase">
                   Settle Balance In-Store (If Remaining Due &gt; 0)
                 </label>
                 <select
+                  id="pkp-method"
                   value={offlineMethod}
                   onChange={(e) =>
                     setOfflineMethod(
                       e.target.value as "" | "CASH_IN_STORE" | "UPI_IN_STORE" | "CARD_IN_STORE",
                     )
                   }
-                  className="mt-1 h-10 w-full border border-[#B89A62]/50 px-2"
+                  className="mt-1 h-11 w-full border border-[#B89A62]/50 px-2"
                 >
                   <option value="">No offline balance (Already 100% Paid Online)</option>
                   <option value="UPI_IN_STORE">UPI at Boutique Desk</option>
@@ -1004,6 +1202,7 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
             <div className="space-y-6 text-xs">
               <div className="flex flex-wrap gap-3 border border-[#B89A62]/30 bg-white p-4">
                 <select
+                  aria-label="Filter inventory stock type"
                   value={invFilter}
                   onChange={(e) => setInvFilter(e.target.value)}
                   className="h-11 border border-[#B89A62]/50 bg-white px-2"
@@ -1045,6 +1244,7 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
                     type="number"
                     step="0.5"
                     required
+                    aria-label="Stock quantity delta"
                     value={adjDelta}
                     onChange={(e) => setAdjDelta(Number(e.target.value))}
                     placeholder="Delta (+5 or -1)"
@@ -1053,6 +1253,7 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
                   <input
                     required
                     minLength={4}
+                    aria-label="Stock adjustment reason"
                     value={adjReason}
                     onChange={(e) => setAdjReason(e.target.value)}
                     placeholder="Adjustment reason (min 4 chars)"
@@ -1109,6 +1310,7 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
                   <input
                     required
                     type="date"
+                    aria-label="Consultation slot date"
                     value={newSlotDate}
                     onChange={(e) => setNewSlotDate(e.target.value)}
                     className="h-11 border px-2"
@@ -1116,6 +1318,7 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
                   <input
                     required
                     type="time"
+                    aria-label="Consultation start time"
                     value={newSlotStart}
                     onChange={(e) => setNewSlotStart(e.target.value)}
                     className="h-11 border px-2"
@@ -1123,11 +1326,13 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
                   <input
                     required
                     type="time"
+                    aria-label="Consultation end time"
                     value={newSlotEnd}
                     onChange={(e) => setNewSlotEnd(e.target.value)}
                     className="h-11 border px-2"
                   />
                   <select
+                    aria-label="Consultation mode"
                     value={newSlotMode}
                     onChange={(e) => setNewSlotMode(e.target.value as "IN_STORE" | "VIDEO")}
                     className="h-11 border bg-white px-2"
@@ -1228,6 +1433,7 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
             <div className="space-y-4 text-xs">
               <div className="flex flex-wrap gap-2 border border-[#B89A62]/30 bg-white p-4">
                 <input
+                  aria-label="Search clients"
                   value={custQuery}
                   onChange={(e) => setCustQuery(e.target.value)}
                   placeholder="Search client name, email or mobile..."
@@ -1269,73 +1475,301 @@ export function AdminPortalClient({ staff }: { staff: AdminStaffInfo }) {
           )}
 
           {tab === "finance" && (
-            <div className="grid gap-6 lg:grid-cols-2 text-xs">
-              <div className="space-y-3 border border-[#B89A62]/35 bg-white p-5">
-                <h2 className="font-serif text-xl font-medium text-[#651E35]">
-                  Refund Approval Queue
-                </h2>
-                {refunds.length === 0 ? (
-                  <p className="text-[#292525]/60">No refund records found.</p>
-                ) : (
-                  refunds.map((rf) => (
-                    <div
-                      key={rf.RefundId}
-                      className="flex items-center justify-between border-b pb-2"
+            <div className="space-y-6 text-xs">
+              {reconciliationData && !reconciliationData.razorpayConfigured && (
+                <div
+                  role="status"
+                  className="border border-amber-700/40 bg-amber-50 p-4 text-xs text-amber-950"
+                >
+                  <strong>Sandbox / Unconfigured Gateway Mode:</strong> Live Razorpay settlement
+                  keys are not active in this environment. Approved online refunds remain in{" "}
+                  <code>APPROVED</code> status until gateway credentials are configured or an
+                  in-store settlement is recorded.
+                </div>
+              )}
+
+              <div className="grid gap-6 lg:grid-cols-2">
+                <div className="space-y-4 border border-[#B89A62]/35 bg-white p-5">
+                  <h2 className="font-serif text-xl font-medium text-[#651E35]">
+                    Refund Approval Queue & Requests
+                  </h2>
+                  {can("refunds.request") && (
+                    <form
+                      onSubmit={handleCreateRefund}
+                      className="grid gap-2.5 border border-[#F2E9DC] bg-[#FAF7F0] p-3.5 sm:grid-cols-2"
                     >
-                      <div>
-                        <p className="font-mono font-semibold">{rf.OrderNumber}</p>
-                        <p>
-                          {formatInr(parseInrToPaise(rf.RefundAmount), "en")} · {rf.Status}
-                        </p>
-                      </div>
-                      {rf.Status === "PENDING_APPROVAL" && can("refunds.approve") && (
-                        <div className="flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleRefundDecision(rf.RefundId, "APPROVED")}
-                            className="min-h-11 bg-[#651E35] px-3 text-white"
-                          >
-                            Approve
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleRefundDecision(rf.RefundId, "REJECTED")}
-                            className="min-h-11 border border-[#651E35] px-3 text-[#651E35]"
-                          >
-                            Reject
-                          </button>
+                      <p className="font-semibold text-[#651E35] uppercase sm:col-span-2">
+                        Initiate Refund Request
+                      </p>
+                      <input
+                        type="number"
+                        min={1}
+                        required
+                        aria-label="Order ID for refund"
+                        placeholder="Order ID (numeric)"
+                        value={newRefundOrderId}
+                        onChange={(e) => setNewRefundOrderId(e.target.value)}
+                        className="h-11 border border-[#B89A62]/50 bg-white px-2.5"
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="1"
+                        required
+                        aria-label="Refund amount in INR"
+                        placeholder="Refund Amount (INR)"
+                        value={newRefundAmount}
+                        onChange={(e) => setNewRefundAmount(e.target.value)}
+                        className="h-11 border border-[#B89A62]/50 bg-white px-2.5"
+                      />
+                      <select
+                        aria-label="Refund reason code"
+                        value={newRefundReason}
+                        onChange={(e) =>
+                          setNewRefundReason(e.target.value as typeof newRefundReason)
+                        }
+                        className="h-11 border border-[#B89A62]/50 bg-white px-2"
+                      >
+                        <option value="QUALITY_REMEDY">Quality Remedy</option>
+                        <option value="BOUTIQUE_CANCELLATION">Boutique Cancellation</option>
+                        <option value="DUPLICATE_CAPTURE">Duplicate Capture</option>
+                        <option value="LEGAL_EXCEPTION">Legal Exception</option>
+                        <option value="OTHER">Other Authorized Reason</option>
+                      </select>
+                      <input
+                        required
+                        minLength={3}
+                        aria-label="Refund reason notes"
+                        placeholder="Justification notes (min 3 chars)"
+                        value={newRefundNotes}
+                        onChange={(e) => setNewRefundNotes(e.target.value)}
+                        className="h-11 border border-[#B89A62]/50 bg-white px-2.5"
+                      />
+                      <button
+                        type="submit"
+                        className="min-h-11 bg-[#651E35] px-4 font-medium text-white uppercase sm:col-span-2"
+                      >
+                        Submit Refund Request
+                      </button>
+                    </form>
+                  )}
+
+                  {refunds.length === 0 ? (
+                    <p className="text-[#575050]">No refund records found.</p>
+                  ) : (
+                    refunds.map((rf) => (
+                      <div
+                        key={rf.RefundId}
+                        className="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5"
+                      >
+                        <div>
+                          <p className="font-mono font-semibold">{rf.OrderNumber}</p>
+                          <p className="text-[#575050]">
+                            {formatInr(parseInrToPaise(rf.RefundAmount), "en")} · {rf.Status} (
+                            {rf.ReasonCode})
+                          </p>
+                          {rf.GatewayRefundId && (
+                            <p className="font-mono text-[11px] text-[#575050]">
+                              GW Ref: {rf.GatewayRefundId}
+                            </p>
+                          )}
                         </div>
-                      )}
-                    </div>
-                  ))
-                )}
+                        <div className="flex flex-wrap gap-2">
+                          {rf.Status === "PENDING_APPROVAL" && can("refunds.approve") && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPendingRefundConfirm({
+                                    refundId: rf.RefundId,
+                                    orderNumber: rf.OrderNumber,
+                                    amount: rf.RefundAmount,
+                                    decision: "APPROVED",
+                                  })
+                                }
+                                className="min-h-11 bg-[#651E35] px-3 text-white"
+                              >
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPendingRefundConfirm({
+                                    refundId: rf.RefundId,
+                                    orderNumber: rf.OrderNumber,
+                                    amount: rf.RefundAmount,
+                                    decision: "REJECTED",
+                                  })
+                                }
+                                className="min-h-11 border border-[#651E35] px-3 text-[#651E35]"
+                              >
+                                Reject
+                              </button>
+                            </>
+                          )}
+                          {(rf.Status === "PROCESSING" || rf.Status === "FAILED") &&
+                            can("refunds.approve") && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleRefundReconcile(rf.RefundId, "SYNC_GATEWAY")
+                                  }
+                                  className="min-h-11 border border-[#B89A62] px-3 text-[#292525]"
+                                >
+                                  Sync Gateway
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleRefundReconcile(rf.RefundId, "RETRY_GATEWAY")
+                                  }
+                                  className="min-h-11 border border-[#651E35] px-3 text-[#651E35]"
+                                >
+                                  Retry Refund
+                                </button>
+                              </>
+                            )}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="space-y-4 border border-[#B89A62]/35 bg-white p-5">
+                  <h2 className="font-serif text-xl font-medium text-[#651E35]">
+                    Channel Revenue & GST Summary
+                  </h2>
+                  {reports?.taxSummary && (
+                    <p className="bg-[#F2E9DC] p-3 font-medium">
+                      Recorded GST Breakdown:{" "}
+                      {formatInr(parseInrToPaise(reports.taxSummary.TotalGstRecorded), "en")} ·
+                      Discounts:{" "}
+                      {formatInr(parseInrToPaise(reports.taxSummary.TotalDiscounts), "en")}
+                    </p>
+                  )}
+                  <ul className="space-y-2">
+                    {reports?.byChannel.map((ch) => (
+                      <li key={ch.OrderChannel} className="flex justify-between border-b pb-1.5">
+                        <span>
+                          {ch.OrderChannel} ({ch.OrderCount} orders)
+                        </span>
+                        <span>
+                          Gross {formatInr(parseInrToPaise(ch.GrossTotal), "en")} / Collected{" "}
+                          {formatInr(parseInrToPaise(ch.CollectedAmount), "en")}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               </div>
 
-              <div className="space-y-3 border border-[#B89A62]/35 bg-white p-5">
-                <h2 className="font-serif text-xl font-medium text-[#651E35]">
-                  Channel Revenue & GST Summary
-                </h2>
-                {reports?.taxSummary && (
-                  <p className="bg-[#F2E9DC] p-3 font-medium">
-                    Recorded GST Breakdown:{" "}
-                    {formatInr(parseInrToPaise(reports.taxSummary.TotalGstRecorded), "en")} ·
-                    Discounts: {formatInr(parseInrToPaise(reports.taxSummary.TotalDiscounts), "en")}
+              {reconciliationData && (
+                <div className="space-y-4 border border-[#B89A62]/35 bg-white p-5">
+                  <h2 className="font-serif text-xl font-medium text-[#651E35]">
+                    Payment & Refund Reconciliation Queue
+                  </h2>
+                  <p className="text-[#575050]">
+                    Issues flagged: {reconciliationData.reconciliations.length} · Stuck Refunds:{" "}
+                    {reconciliationData.stuckRefunds.length} · Failed Webhooks:{" "}
+                    {reconciliationData.failedWebhooks.length} · Stuck Pending Payments:{" "}
+                    {reconciliationData.stuckPendingPayments.length}
                   </p>
-                )}
-                <ul className="space-y-2">
-                  {reports?.byChannel.map((ch) => (
-                    <li key={ch.OrderChannel} className="flex justify-between border-b pb-1.5">
-                      <span>
-                        {ch.OrderChannel} ({ch.OrderCount} orders)
-                      </span>
-                      <span>
-                        Gross {formatInr(parseInrToPaise(ch.GrossTotal), "en")} / Collected{" "}
-                        {formatInr(parseInrToPaise(ch.CollectedAmount), "en")}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
+                  {reconciliationData.reconciliations.length === 0 ? (
+                    <p className="text-[#575050]">No reconciliation discrepancies recorded.</p>
+                  ) : (
+                    <div className="space-y-3">
+                      {reconciliationData.reconciliations.map((rec) => (
+                        <div
+                          key={rec.ReconciliationId}
+                          className="space-y-2 border border-[#F2E9DC] bg-[#FAF7F0] p-3.5"
+                        >
+                          <div className="flex flex-wrap justify-between gap-2">
+                            <span className="font-semibold text-[#651E35]">
+                              #{rec.ReconciliationId} · {rec.IssueType} ({rec.Status})
+                              {rec.OrderNumber ? ` · ${rec.OrderNumber}` : ""}
+                            </span>
+                            {rec.DifferenceAmount !== null && (
+                              <span className="font-mono">
+                                Diff: {formatInr(parseInrToPaise(rec.DifferenceAmount), "en")}
+                              </span>
+                            )}
+                          </div>
+                          {rec.RecommendedAction && (
+                            <p className="text-[#575050]">{rec.RecommendedAction}</p>
+                          )}
+                          {can("refunds.approve") &&
+                            (rec.Status === "OPEN" || rec.Status === "UNDER_REVIEW") && (
+                              <div className="flex flex-wrap items-center gap-2 pt-1">
+                                <input
+                                  aria-label={`Resolution notes for reconciliation ${rec.ReconciliationId}`}
+                                  placeholder="Resolution notes..."
+                                  value={reconNotes[rec.ReconciliationId] ?? rec.Notes ?? ""}
+                                  onChange={(e) =>
+                                    setReconNotes({
+                                      ...reconNotes,
+                                      [rec.ReconciliationId]: e.target.value,
+                                    })
+                                  }
+                                  className="h-10 min-w-[200px] flex-1 border bg-white px-2"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleResolveReconciliation(
+                                      rec.ReconciliationId,
+                                      "RESOLVED_ADJUSTED",
+                                    )
+                                  }
+                                  className="min-h-10 bg-[#651E35] px-3 text-white"
+                                >
+                                  Resolve Adjusted
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleResolveReconciliation(
+                                      rec.ReconciliationId,
+                                      "DISMISSED",
+                                    )
+                                  }
+                                  className="min-h-10 border border-[#B89A62] bg-white px-3 text-[#292525]"
+                                >
+                                  Dismiss
+                                </button>
+                              </div>
+                            )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <ConfirmDialog
+                open={Boolean(pendingRefundConfirm)}
+                title={
+                  pendingRefundConfirm?.decision === "APPROVED"
+                    ? "Confirm Refund Approval"
+                    : "Confirm Refund Rejection"
+                }
+                description={
+                  pendingRefundConfirm
+                    ? `Are you sure you want to mark refund #${pendingRefundConfirm.refundId} for order ${pendingRefundConfirm.orderNumber} (${formatInr(parseInrToPaise(pendingRefundConfirm.amount), "en")}) as ${pendingRefundConfirm.decision}?`
+                    : ""
+                }
+                confirmLabel={
+                  pendingRefundConfirm?.decision === "APPROVED" ? "Approve Refund" : "Reject Refund"
+                }
+                danger={pendingRefundConfirm?.decision === "APPROVED"}
+                onCancel={() => setPendingRefundConfirm(null)}
+                onConfirm={() => {
+                  if (!pendingRefundConfirm) return;
+                  const target = pendingRefundConfirm;
+                  setPendingRefundConfirm(null);
+                  void handleRefundDecision(target.refundId, target.decision);
+                }}
+              />
             </div>
           )}
 

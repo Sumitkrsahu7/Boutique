@@ -17,6 +17,7 @@ import {
   requireAdminAllowUnenrolled,
   requiresPrivilegedMfa,
 } from "@/backend/auth/guards";
+import { rotateCurrentSessionToken } from "@/backend/auth/session";
 import { getDbPool, sql } from "@/database/connection/pool";
 import {
   StaffGovernanceError,
@@ -202,6 +203,9 @@ export async function PUT(req: NextRequest) {
       SET RevokedAtUtc = SYSUTCDATETIME()
       WHERE UserId = @UserId AND SessionScope = 'ADMIN' AND SessionId <> @SessionId AND RevokedAtUtc IS NULL;
     `);
+
+  // Rotate the elevated admin session token to eliminate any pre-MFA session fixation risk
+  await rotateCurrentSessionToken("ADMIN", auth.session.sessionId);
 
   await recordAuditLog({
     actorUserId: auth.session.userId,

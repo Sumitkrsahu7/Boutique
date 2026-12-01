@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { getDbPool, sql } from "@/database/connection/pool";
 import { apiError, apiOk, getClientIp, recordAuditLog, requireAdmin } from "@/backend/auth/guards";
+import { isRazorpayConfigured } from "@/backend/integrations/razorpay";
 import { runWithCorrelation } from "@/backend/config/request-context";
 
 const ResolveReconciliationSchema = z.object({
@@ -77,6 +78,7 @@ export async function GET(req: NextRequest) {
       ]);
 
       return apiOk({
+        razorpayConfigured: isRazorpayConfigured(),
         reconciliations: issuesRes.recordset,
         stuckRefunds: stuckRefundsRes.recordset,
         failedWebhooks: failedWebhooksRes.recordset,

@@ -123,5 +123,59 @@ export function getIntegrationsHealth(): IntegrationHealth[] {
           ? "Daily.co API adapter is not implemented yet; switch VIDEO_PROVIDER to MANUAL_LINK."
           : "Staff-managed secure meeting link mode active.",
     },
+    {
+      key: "google_oauth",
+      label: "Google OIDC Customer Sign-In",
+      mode:
+        env.ENABLE_GOOGLE_LOGIN === "true" &&
+        env.GOOGLE_OAUTH_CLIENT_ID &&
+        env.GOOGLE_OAUTH_CLIENT_SECRET
+          ? "LIVE"
+          : "UNCONFIGURED",
+      status:
+        env.ENABLE_GOOGLE_LOGIN === "true" &&
+        env.GOOGLE_OAUTH_CLIENT_ID &&
+        env.GOOGLE_OAUTH_CLIENT_SECRET
+          ? "READY"
+          : "CONFIGURATION_MISSING",
+      ready: Boolean(
+        env.ENABLE_GOOGLE_LOGIN === "true" &&
+        env.GOOGLE_OAUTH_CLIENT_ID &&
+        env.GOOGLE_OAUTH_CLIENT_SECRET,
+      ),
+      note:
+        env.ENABLE_GOOGLE_LOGIN === "true" &&
+        env.GOOGLE_OAUTH_CLIENT_ID &&
+        env.GOOGLE_OAUTH_CLIENT_SECRET
+          ? "Google OpenID Connect (PKCE + JWKS ID-token verification) enabled."
+          : "Disabled until ENABLE_GOOGLE_LOGIN=true and Google OAuth credentials are configured.",
+    },
+    {
+      key: "facebook_oauth",
+      label: "Facebook OAuth Customer Sign-In",
+      mode:
+        env.ENABLE_FACEBOOK_LOGIN === "true" &&
+        env.FACEBOOK_OAUTH_APP_ID &&
+        env.FACEBOOK_OAUTH_APP_SECRET
+          ? "LIVE"
+          : "UNCONFIGURED",
+      status:
+        env.ENABLE_FACEBOOK_LOGIN === "true" &&
+        env.FACEBOOK_OAUTH_APP_ID &&
+        env.FACEBOOK_OAUTH_APP_SECRET
+          ? "READY"
+          : "CONFIGURATION_MISSING",
+      ready: Boolean(
+        env.ENABLE_FACEBOOK_LOGIN === "true" &&
+        env.FACEBOOK_OAUTH_APP_ID &&
+        env.FACEBOOK_OAUTH_APP_SECRET,
+      ),
+      note:
+        env.ENABLE_FACEBOOK_LOGIN === "true" &&
+        env.FACEBOOK_OAUTH_APP_ID &&
+        env.FACEBOOK_OAUTH_APP_SECRET
+          ? "Facebook OAuth authorization-code flow with appsecret_proof enabled."
+          : "Disabled until ENABLE_FACEBOOK_LOGIN=true and Facebook App credentials are configured.",
+    },
   ];
 }

@@ -44,6 +44,16 @@ const EnvSchema = z.object({
   TRUSTED_PROXY_HEADERS: z.enum(["true", "false"]).default("false"),
   TRUSTED_PROXY_IPS: z.string().default("127.0.0.1,::1"),
   CRON_JOB_SECRET: z.string().default(""),
+
+  ENABLE_GOOGLE_LOGIN: z.enum(["true", "false"]).default("false"),
+  GOOGLE_OAUTH_CLIENT_ID: z.string().default(""),
+  GOOGLE_OAUTH_CLIENT_SECRET: z.string().default(""),
+  GOOGLE_OAUTH_REDIRECT_URI: z.string().default(""),
+
+  ENABLE_FACEBOOK_LOGIN: z.enum(["true", "false"]).default("false"),
+  FACEBOOK_OAUTH_APP_ID: z.string().default(""),
+  FACEBOOK_OAUTH_APP_SECRET: z.string().default(""),
+  FACEBOOK_OAUTH_REDIRECT_URI: z.string().default(""),
 });
 
 export type AppEnv = Omit<z.infer<typeof EnvSchema>, "REQUIRE_PRIVILEGED_MFA"> & {

@@ -78,7 +78,7 @@ export function ProductCard({
               {unitSuffix}
             </span>
             {regularPrice && (
-              <span className="text-xs text-[#292525]/50 line-through">{regularPrice}</span>
+              <span className="text-xs text-[#575050] line-through">{regularPrice}</span>
             )}
           </div>
           <span

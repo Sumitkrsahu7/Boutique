@@ -12,12 +12,18 @@
     "db:migrate": "tsx src/database/scripts/migrate.ts up",
     "db:seed": "tsx src/database/scripts/migrate.ts seed",
     "db:seed-admin": "tsx src/database/scripts/seed-admin.ts",
+    "db:seed:demo": "tsx src/database/scripts/demo-seed.ts up",
+    "db:seed:demo:verify": "tsx src/database/scripts/demo-seed.ts verify",
+    "db:seed:demo:cleanup": "tsx src/database/scripts/demo-seed.ts cleanup",
     "job:maintenance": "tsx src/database/scripts/run-jobs.ts",
     "assets:generate": "node scripts/assets/generate-editorial-assets.mjs",
     "test": "vitest run",
     "test:unit": "vitest run tests/unit",
     "test:security": "vitest run tests/security",
-    "test:integration": "vitest run tests/integration"
+    "test:integration": "vitest run tests/integration",
+    "test:e2e": "playwright test tests/e2e/storefront.spec.ts tests/e2e/admin.spec.ts",
+    "test:a11y": "playwright test tests/e2e/accessibility.spec.ts",
+    "test:browser": "playwright test"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",
@@ -30,6 +36,8 @@
     "zod": "^4.0.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.65.1",
     "@tailwindcss/postcss": "^4.1.0",
     "@types/mssql": "^12.3.0",
     "@types/node": "^22.15.0",

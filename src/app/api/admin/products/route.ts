@@ -82,20 +82,37 @@ export async function GET(req: NextRequest) {
 
   const pool = await getDbPool();
   const res = await pool.request().query(`
-    SELECT TOP 80
+    ;WITH TopProducts AS (
+      SELECT TOP 80 ProductId
+      FROM dbo.Products
+      ORDER BY UpdatedAtUtc DESC
+    )
+    SELECT
       p.ProductId, p.CategoryId, p.Slug, p.SkuPrefix, p.ProductType, p.NameEn, p.NameHi,
       p.ShortDescriptionEn, p.ShortDescriptionHi, p.DescriptionEn, p.DescriptionHi,
       p.FabricEn, p.FabricHi, p.StartingPrice, p.TaxRatePercent, p.Status,
       p.IsFeatured, p.IsCustomizable, p.UpdatedAtUtc,
       c.NameEn AS CategoryNameEn,
-      (SELECT TOP 1 pi.CardUrl FROM dbo.ProductImages pi WHERE pi.ProductId = p.ProductId ORDER BY pi.IsPrimary DESC, pi.DisplayOrder ASC) AS PrimaryImageUrl,
-      (SELECT COUNT(*) FROM dbo.ProductVariants pv2 WHERE pv2.ProductId = p.ProductId AND pv2.IsActive = 1) AS VariantCount,
-      (SELECT COALESCE(SUM(iv.AvailableQuantity), 0)
-       FROM dbo.ProductVariants pv
-       INNER JOIN dbo.InventoryVariants iv ON iv.ProductVariantId = pv.ProductVariantId
-       WHERE pv.ProductId = p.ProductId) AS AvailableStock
-    FROM dbo.Products p
+      img.PrimaryImageUrl,
+      COALESCE(varAgg.VariantCount, 0) AS VariantCount,
+      COALESCE(varAgg.AvailableStock, 0) AS AvailableStock
+    FROM TopProducts tp
+    INNER JOIN dbo.Products p ON p.ProductId = tp.ProductId
     INNER JOIN dbo.Categories c ON c.CategoryId = p.CategoryId
+    OUTER APPLY (
+      SELECT TOP 1 pi.CardUrl AS PrimaryImageUrl
+      FROM dbo.ProductImages pi
+      WHERE pi.ProductId = p.ProductId
+      ORDER BY pi.IsPrimary DESC, pi.DisplayOrder ASC
+    ) img
+    OUTER APPLY (
+      SELECT
+        COALESCE(SUM(CASE WHEN pv.IsActive = 1 THEN 1 ELSE 0 END), 0) AS VariantCount,
+        COALESCE(SUM(iv.AvailableQuantity), 0) AS AvailableStock
+      FROM dbo.ProductVariants pv
+      LEFT JOIN dbo.InventoryVariants iv ON iv.ProductVariantId = pv.ProductVariantId
+      WHERE pv.ProductId = p.ProductId
+    ) varAgg
     ORDER BY p.UpdatedAtUtc DESC
   `);
 

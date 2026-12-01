@@ -26,12 +26,26 @@ export async function generateMetadata({
   };
 }
 
+function parsePriceParam(raw?: string): number | undefined {
+  if (!raw || raw.trim() === "") return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
 export default async function CollectionsPage({
   params,
   searchParams,
 }: {
   params: Promise<{ locale: string }>;
-  searchParams: Promise<{ q?: string; sort?: string; page?: string }>;
+  searchParams: Promise<{
+    q?: string;
+    sort?: string;
+    page?: string;
+    minPrice?: string;
+    maxPrice?: string;
+    inStock?: string;
+    customizable?: string;
+  }>;
 }) {
   const { locale: rawLocale } = await params;
   const sp = await searchParams;
@@ -42,11 +56,19 @@ export default async function CollectionsPage({
       ? sp.sort
       : "featured";
   const page = Math.max(1, Number(sp.page ?? 1) || 1);
+  const minPrice = parsePriceParam(sp.minPrice);
+  const maxPrice = parsePriceParam(sp.maxPrice);
+  const inStockOnly = sp.inStock === "1";
+  const customizableOnly = sp.customizable === "1";
 
   const [categories, result] = await Promise.all([
     getSafeCategories(),
     listPublishedProducts({
       search: sp.q?.trim() || undefined,
+      minPrice,
+      maxPrice,
+      inStockOnly,
+      customizableOnly,
       sort,
       page,
       pageSize: 12,
@@ -66,6 +88,10 @@ export default async function CollectionsPage({
       pageSize={result.pageSize}
       search={sp.q ?? ""}
       sort={sort}
+      minPrice={sp.minPrice ?? ""}
+      maxPrice={sp.maxPrice ?? ""}
+      inStockOnly={inStockOnly}
+      customizableOnly={customizableOnly}
     />
   );
 }

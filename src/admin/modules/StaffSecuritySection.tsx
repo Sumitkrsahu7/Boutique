@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { ConfirmDialog } from "@/frontend/components/ui/ConfirmDialog";
 
 export interface StaffListRow {
   UserId: number;
@@ -48,6 +49,11 @@ export function StaffSecuritySection({
   // Governance per-row drafts
   const [roleDrafts, setRoleDrafts] = useState<Record<number, (typeof ROLE_OPTIONS)[number]>>({});
   const [pwDrafts, setPwDrafts] = useState<Record<number, string>>({});
+  const [pendingStaffConfirm, setPendingStaffConfirm] = useState<{
+    kind: "DEACTIVATE" | "REVOKE_SESSIONS" | "RESET_MFA";
+    userId: number;
+    fullName: string;
+  } | null>(null);
 
   async function handleRotateOwnPassword(e: React.FormEvent) {
     e.preventDefault();
@@ -155,6 +161,7 @@ export function StaffSecuritySection({
         <input
           required
           type="password"
+          aria-label="Current admin password"
           placeholder="Current Password"
           value={currentPassword}
           onChange={(e) => setCurrentPassword(e.target.value)}
@@ -164,6 +171,7 @@ export function StaffSecuritySection({
           required
           type="password"
           minLength={12}
+          aria-label="New admin password (at least 12 characters)"
           placeholder="New Password (12+ chars)"
           value={newOwnPassword}
           onChange={(e) => setNewOwnPassword(e.target.value)}
@@ -256,7 +264,7 @@ export function StaffSecuritySection({
                     {s.FullName} ({s.EmployeeCode}) · {s.Roles || "UNASSIGNED"}
                     {isSelf ? " (You)" : ""}
                   </p>
-                  <p className="text-[#292525]/65">
+                  <p className="text-[#575050]">
                     {s.Email} · Status: {s.Status} · MFA: {s.MfaEnabled ? "ON" : "OFF"}
                     {s.FailedLoginAttempts ? ` · Failed Logins: ${s.FailedLoginAttempts}` : ""}
                   </p>
@@ -265,7 +273,13 @@ export function StaffSecuritySection({
                   {isSuperAdmin && !isSelf && s.MfaEnabled && (
                     <button
                       type="button"
-                      onClick={() => void handleResetStaffMfa(s.UserId)}
+                      onClick={() =>
+                        setPendingStaffConfirm({
+                          kind: "RESET_MFA",
+                          userId: s.UserId,
+                          fullName: s.FullName,
+                        })
+                      }
                       className="min-h-10 border border-amber-700 px-3 text-amber-800"
                     >
                       Reset MFA
@@ -273,7 +287,13 @@ export function StaffSecuritySection({
                   )}
                   <button
                     type="button"
-                    onClick={() => void handleStaffAction(s.UserId, "REVOKE_SESSIONS")}
+                    onClick={() =>
+                      setPendingStaffConfirm({
+                        kind: "REVOKE_SESSIONS",
+                        userId: s.UserId,
+                        fullName: s.FullName,
+                      })
+                    }
                     className="min-h-10 border px-3"
                   >
                     Revoke Sessions
@@ -283,7 +303,13 @@ export function StaffSecuritySection({
                       {s.Status === "ACTIVE" ? (
                         <button
                           type="button"
-                          onClick={() => void handleStaffAction(s.UserId, "DEACTIVATE")}
+                          onClick={() =>
+                            setPendingStaffConfirm({
+                              kind: "DEACTIVATE",
+                              userId: s.UserId,
+                              fullName: s.FullName,
+                            })
+                          }
                           className="min-h-10 border border-red-800 px-3 text-red-800"
                         >
                           Deactivate
@@ -334,6 +360,7 @@ export function StaffSecuritySection({
                   <input
                     type="password"
                     minLength={12}
+                    aria-label={`New temporary password for ${s.FullName}`}
                     placeholder="New temp password (12+)"
                     value={pwDraft}
                     onChange={(e) => setPwDrafts({ ...pwDrafts, [s.UserId]: e.target.value })}
@@ -355,6 +382,41 @@ export function StaffSecuritySection({
           );
         })}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingStaffConfirm)}
+        title={
+          pendingStaffConfirm?.kind === "DEACTIVATE"
+            ? "Confirm Staff Deactivation"
+            : pendingStaffConfirm?.kind === "RESET_MFA"
+              ? "Confirm MFA Secret Reset"
+              : "Confirm Session Revocation"
+        }
+        description={
+          pendingStaffConfirm
+            ? `Are you sure you want to perform ${pendingStaffConfirm.kind.replaceAll("_", " ")} on ${pendingStaffConfirm.fullName}? All active admin sessions for this account will be immediately terminated.`
+            : ""
+        }
+        confirmLabel={
+          pendingStaffConfirm?.kind === "DEACTIVATE"
+            ? "Deactivate Account"
+            : pendingStaffConfirm?.kind === "RESET_MFA"
+              ? "Reset MFA"
+              : "Revoke Sessions"
+        }
+        danger={pendingStaffConfirm?.kind !== "REVOKE_SESSIONS"}
+        onCancel={() => setPendingStaffConfirm(null)}
+        onConfirm={() => {
+          if (!pendingStaffConfirm) return;
+          const target = pendingStaffConfirm;
+          setPendingStaffConfirm(null);
+          if (target.kind === "RESET_MFA") {
+            void handleResetStaffMfa(target.userId);
+          } else {
+            void handleStaffAction(target.userId, target.kind);
+          }
+        }}
+      />
     </div>
   );
 }

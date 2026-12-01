@@ -182,6 +182,8 @@ async function listPublishedProductsUncached(params: {
   productType?: string;
   search?: string;
   featuredOnly?: boolean;
+  customizableOnly?: boolean;
+  inStockOnly?: boolean;
   minPrice?: number;
   maxPrice?: number;
   sort?: "featured" | "price_asc" | "price_desc" | "newest";
@@ -211,6 +213,8 @@ async function listPublishedProductsUncached(params: {
     .input("ProductType", sql.VarChar(20), params.productType ?? null)
     .input("SearchTerm", sql.NVarChar(240), safeSearch)
     .input("FeaturedOnly", sql.Bit, params.featuredOnly ? 1 : null)
+    .input("CustomizableOnly", sql.Bit, params.customizableOnly ? 1 : null)
+    .input("InStockOnly", sql.Bit, params.inStockOnly ? 1 : null)
     .input("MinPrice", sql.Decimal(12, 2), params.minPrice ?? null)
     .input("MaxPrice", sql.Decimal(12, 2), params.maxPrice ?? null)
     .input("Offset", sql.Int, offset)
@@ -221,6 +225,13 @@ async function listPublishedProductsUncached(params: {
       AND (@CategorySlug IS NULL OR c.Slug = @CategorySlug)
       AND (@ProductType IS NULL OR p.ProductType = @ProductType)
       AND (@FeaturedOnly IS NULL OR p.IsFeatured = 1)
+      AND (@CustomizableOnly IS NULL OR p.IsCustomizable = 1)
+      AND (@InStockOnly IS NULL OR EXISTS (
+          SELECT 1
+          FROM dbo.ProductVariants pvs
+          INNER JOIN dbo.InventoryVariants ivs ON ivs.ProductVariantId = pvs.ProductVariantId
+          WHERE pvs.ProductId = p.ProductId AND pvs.IsActive = 1 AND ivs.AvailableQuantity > 0
+      ))
       AND (@MinPrice IS NULL OR p.StartingPrice >= @MinPrice)
       AND (@MaxPrice IS NULL OR p.StartingPrice <= @MaxPrice)
       AND (@SearchTerm IS NULL OR (
@@ -292,7 +303,7 @@ async function listPublishedProductsUncached(params: {
     page,
     pageSize,
     items: rowsRes.recordset.map((r) => ({
-      productId: r.ProductId,
+      productId: Number(r.ProductId),
       slug: r.Slug,
       productType: r.ProductType,
       categorySlug: r.CategorySlug,
@@ -416,7 +427,7 @@ async function getPublishedProductBySlugUncached(slug: string) {
 
   return {
     product: {
-      productId: product.ProductId,
+      productId: Number(product.ProductId),
       categorySlug: product.CategorySlug,
       categoryNameEn: product.CategoryNameEn,
       categoryNameHi: product.CategoryNameHi,
@@ -443,7 +454,7 @@ async function getPublishedProductBySlugUncached(slug: string) {
       seoDescriptionHi: product.SeoDescriptionHi,
     },
     variants: variantsRes.recordset.map((v) => ({
-      productVariantId: v.ProductVariantId,
+      productVariantId: Number(v.ProductVariantId),
       sku: v.Sku,
       sizeCode: v.SizeCode,
       colorNameEn: v.ColorNameEn,
@@ -457,7 +468,7 @@ async function getPublishedProductBySlugUncached(slug: string) {
       availableQuantity: Number(v.AvailableQuantity ?? 0),
     })),
     images: imagesRes.recordset.map((im) => ({
-      productImageId: im.ProductImageId,
+      productImageId: Number(im.ProductImageId),
       thumbnailUrl: im.ThumbnailUrl,
       cardUrl: im.CardUrl,
       detailUrl: im.DetailUrl,
@@ -556,9 +567,12 @@ export const getPublishedContentPage = unstable_cache(
   { revalidate: 300, tags: ["content-pages"] },
 );
 
-export async function listApprovedReviews(limit = 12) {
+export async function listApprovedReviews(limit = 12, productId?: number) {
   const pool = await getDbPool();
-  const res = await pool.request().input("Limit", sql.Int, Math.min(30, limit)).query<{
+  const res = await pool
+    .request()
+    .input("Limit", sql.Int, Math.min(30, limit))
+    .input("ProductId", sql.BigInt, productId ?? null).query<{
     ReviewId: number;
     CustomerName: string;
     Rating: number;
@@ -572,6 +586,7 @@ export async function listApprovedReviews(limit = 12) {
       FROM dbo.Reviews r
       INNER JOIN dbo.CustomerProfiles cp ON cp.CustomerProfileId = r.CustomerProfileId
       WHERE r.ModerationStatus = 'APPROVED'
+        AND (@ProductId IS NULL OR r.ProductId = @ProductId)
       ORDER BY r.CreatedAtUtc DESC
     `);
 
@@ -596,5 +611,13 @@ export const getCachedApprovedReviews = unstable_cache(
     return listApprovedReviews(limit);
   },
   ["public-approved-reviews"],
+  { revalidate: 120, tags: ["reviews"] },
+);
+
+export const getCachedApprovedProductReviews = unstable_cache(
+  async (productId: number, limit = 10) => {
+    return listApprovedReviews(limit, productId);
+  },
+  ["public-product-reviews"],
   { revalidate: 120, tags: ["reviews"] },
 );

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { Trash2, ShieldCheck, CheckCircle2, AlertTriangle } from "lucide-react";
+import { Trash2, ShieldCheck, CheckCircle2, AlertTriangle, Ruler } from "lucide-react";
 import type { Locale } from "@/frontend/lib/i18n";
 import { formatInr, parseInrToPaise } from "@/shared/utils/money";
 import { initiateOnlinePayment } from "@/frontend/features/commerce/razorpay-browser";
@@ -22,11 +22,20 @@ interface CartItemView {
   colorNameHi: string | null;
   unit: string;
   quantity: number;
+  minOrderQuantity?: number;
+  stepQuantity?: number;
   unitPrice: string;
   lineTotal: string;
   availableQuantity: number;
   customizationNote: string | null;
   thumbUrl: string;
+}
+
+interface MeasurementOption {
+  MeasurementProfileId: number;
+  ProfileLabel: string;
+  GarmentType: string;
+  Unit: string;
 }
 
 interface CartSummaryView {
@@ -57,6 +66,8 @@ export function CartCheckoutClient({
   const isHi = locale === "hi";
   const [summary, setSummary] = useState<CartSummaryView | null>(null);
   const [authenticated, setAuthenticated] = useState<boolean | null>(initialAuthenticated);
+  const [measurementProfiles, setMeasurementProfiles] = useState<MeasurementOption[]>([]);
+  const [selectedMeasurementId, setSelectedMeasurementId] = useState<number | "">("");
   const [couponInput, setCouponInput] = useState("");
   const [appliedCouponCode, setAppliedCouponCode] = useState<string>("");
   const [couponFeedback, setCouponFeedback] = useState<{
@@ -67,6 +78,7 @@ export function CartCheckoutClient({
   const [acceptedPickupTerms, setAcceptedPickupTerms] = useState(false);
   const [termsError, setTermsError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [updatingVariantId, setUpdatingVariantId] = useState<number | null>(null);
   const [feedback, setFeedback] = useState<{ type: "ok" | "warn" | "err"; text: string } | null>(
     null,
   );
@@ -74,7 +86,15 @@ export function CartCheckoutClient({
     orderId: number;
     orderNumber: string;
     expectedPayNow: string;
+    purpose: "ADVANCE" | "FULL_PAYMENT";
+    paymentCaptured?: boolean;
   } | null>(null);
+
+  function publishBagCount(items: CartItemView[]) {
+    window.dispatchEvent(
+      new CustomEvent("boutique:bag-count", { detail: { count: items.length } }),
+    );
+  }
 
   async function loadCart(coupon = appliedCouponCode): Promise<CartSummaryView | null> {
     try {
@@ -88,6 +108,7 @@ export function CartCheckoutClient({
       setAuthenticated(true);
       if (res.ok && json?.ok) {
         setSummary(json.data);
+        publishBagCount(json.data.items ?? []);
         return json.data as CartSummaryView;
       }
       setFeedback({
@@ -126,6 +147,15 @@ export function CartCheckoutClient({
         setAuthenticated(true);
         if (res.ok && json?.ok) {
           setSummary(json.data);
+          publishBagCount(json.data.items ?? []);
+        }
+        if (mode === "checkout") {
+          const mRes = await fetch("/api/v1/account/measurements")
+            .then((r) => r.json().catch(() => null))
+            .catch(() => null);
+          if (active && Array.isArray(mRes?.data)) {
+            setMeasurementProfiles(mRes.data);
+          }
         }
       } catch {
         if (active) setAuthenticated(false);
@@ -135,16 +165,86 @@ export function CartCheckoutClient({
     return () => {
       active = false;
     };
-  }, [initialAuthenticated]);
+  }, [initialAuthenticated, mode]);
+
+  async function handleQuantityChange(item: CartItemView, delta: number) {
+    if (busy || updatingVariantId !== null) return;
+    const step =
+      item.stepQuantity && item.stepQuantity > 0
+        ? item.stepQuantity
+        : item.unit === "METER"
+          ? 0.25
+          : 1;
+    const minQty = item.minOrderQuantity && item.minOrderQuantity > 0 ? item.minOrderQuantity : 1;
+    const nextQty = Number((item.quantity + delta * step).toFixed(3));
+    if (nextQty < minQty) {
+      await handleRemove(item.productVariantId);
+      return;
+    }
+    if (nextQty > item.availableQuantity) {
+      setFeedback({
+        type: "err",
+        text: isHi
+          ? `केवल ${item.availableQuantity} ${item.unit === "METER" ? "मीटर" : "नग"} उपलब्ध हैं।`
+          : `Only ${item.availableQuantity} ${item.unit === "METER" ? "m" : "pcs"} available in stock.`,
+      });
+      return;
+    }
+
+    setUpdatingVariantId(item.productVariantId);
+    setFeedback(null);
+    try {
+      const res = await fetch("/api/v1/cart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          productVariantId: Number(item.productVariantId),
+          quantity: Number(nextQty),
+          customizationNote: item.customizationNote ?? undefined,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.ok) {
+        if (appliedCouponCode) {
+          await loadCart(appliedCouponCode);
+        } else {
+          setSummary(json.data);
+          publishBagCount(json.data.items ?? []);
+        }
+      } else {
+        setFeedback({
+          type: "err",
+          text:
+            json?.error?.message ??
+            (isHi ? "मात्रा अपडेट नहीं की जा सकी।" : "Could not update item quantity."),
+        });
+      }
+    } catch {
+      setFeedback({
+        type: "err",
+        text: isHi
+          ? "नेटवर्क त्रुटि: मात्रा अपडेट नहीं हो सकी।"
+          : "Network error while updating quantity.",
+      });
+    } finally {
+      setUpdatingVariantId(null);
+    }
+  }
 
   async function handleRemove(variantId: number) {
+    if (busy || updatingVariantId !== null) return;
     setBusy(true);
     setFeedback(null);
     try {
       const res = await fetch(`/api/v1/cart?variantId=${variantId}`, { method: "DELETE" });
       const json = await res.json().catch(() => null);
       if (res.ok && json?.ok) {
-        setSummary(json.data);
+        if (appliedCouponCode) {
+          await loadCart(appliedCouponCode);
+        } else {
+          setSummary(json.data);
+          publishBagCount(json.data.items ?? []);
+        }
       } else {
         setFeedback({
           type: "err",
@@ -229,11 +329,13 @@ export function CartCheckoutClient({
     setFeedback(null);
     try {
       const idemKey = `chk_${summary.cartId}_${crypto.randomUUID()}`;
+      const purpose = paymentOption === "FULL_PAYMENT" ? "FULL_PAYMENT" : "ADVANCE";
       const res = await fetch("/api/v1/checkout/cart", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           couponCode: summary.appliedCoupon?.code ?? null,
+          measurementProfileId: selectedMeasurementId || undefined,
           paymentOption,
           acceptedPickupTerms: true,
           idempotencyKey: idemKey,
@@ -251,14 +353,18 @@ export function CartCheckoutClient({
       }
 
       const order = json.data as { orderId: number; orderNumber: string; expectedPayNow: string };
-      setCreatedOrder(order);
-
       const payRes = await initiateOnlinePayment({
         orderId: order.orderId,
-        purpose: paymentOption === "FULL_PAYMENT" ? "FULL_PAYMENT" : "ADVANCE",
+        purpose,
         brandName,
         description: isHi ? `ऑर्डर ${order.orderNumber}` : `Order ${order.orderNumber}`,
         locale,
+      });
+
+      setCreatedOrder({
+        ...order,
+        purpose,
+        paymentCaptured: payRes.status === "CAPTURED",
       });
 
       if (payRes.status === "CAPTURED") {
@@ -277,6 +383,32 @@ export function CartCheckoutClient({
           ? "नेटवर्क त्रुटि: ऑर्डर सबमिट नहीं हो सका। कृपया पुनः प्रयास करें।"
           : "Network error while placing pickup order. Please try again.",
       });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRetryPayment() {
+    if (!createdOrder || busy) return;
+    setBusy(true);
+    try {
+      const payRes = await initiateOnlinePayment({
+        orderId: createdOrder.orderId,
+        purpose: createdOrder.purpose,
+        brandName,
+        description: isHi
+          ? `ऑर्डर ${createdOrder.orderNumber}`
+          : `Order ${createdOrder.orderNumber}`,
+        locale,
+      });
+      if (payRes.status === "CAPTURED") {
+        setCreatedOrder({ ...createdOrder, paymentCaptured: true });
+        setFeedback({ type: "ok", text: payRes.message });
+      } else if (payRes.status === "UNCONFIGURED") {
+        setFeedback({ type: "warn", text: `${createdOrder.orderNumber}: ${payRes.message}` });
+      } else {
+        setFeedback({ type: "err", text: `${createdOrder.orderNumber}: ${payRes.message}` });
+      }
     } finally {
       setBusy(false);
     }
@@ -302,9 +434,18 @@ export function CartCheckoutClient({
 
   if (!summary) {
     return (
-      <p className="text-sm text-[#292525]/70">
-        {isHi ? "स्टूडियो पिकअप बैग लोड हो रहा है..." : "Loading studio pickup bag..."}
-      </p>
+      <div
+        role="status"
+        aria-label={isHi ? "स्टूडियो पिकअप बैग लोड हो रहा है..." : "Loading studio pickup bag..."}
+        className="grid gap-6 lg:grid-cols-12"
+      >
+        <div className="space-y-4 lg:col-span-7">
+          {[1, 2].map((i) => (
+            <div key={i} className="h-28 animate-pulse border border-[#B89A62]/25 bg-[#EFE7D9]" />
+          ))}
+        </div>
+        <div className="h-64 animate-pulse border border-[#B89A62]/25 bg-[#EFE7D9] lg:col-span-5" />
+      </div>
     );
   }
 
@@ -325,6 +466,7 @@ export function CartCheckoutClient({
         </p>
         {feedback && (
           <div
+            role={feedback.type === "err" ? "alert" : "status"}
             className={`border p-4 text-xs ${
               feedback.type === "ok"
                 ? "border-[#B89A62] bg-[#F2E9DC] text-[#292525]"
@@ -338,6 +480,16 @@ export function CartCheckoutClient({
           </div>
         )}
         <div className="flex flex-wrap gap-3">
+          {!createdOrder.paymentCaptured && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleRetryPayment}
+              className="inline-flex min-h-11 items-center border border-[#651E35] bg-white px-5 text-xs font-medium text-[#651E35] uppercase hover:bg-[#651E35] hover:text-white disabled:opacity-50"
+            >
+              {busy ? "..." : locale === "hi" ? "भुगतान पुनः प्रयास करें" : "Retry Online Payment"}
+            </button>
+          )}
           <Link
             href={`/${locale}/account?tab=orders`}
             className="inline-flex min-h-11 items-center bg-[#651E35] px-6 text-xs font-medium text-white uppercase"
@@ -401,22 +553,75 @@ export function CartCheckoutClient({
                 className="object-cover"
               />
             </div>
-            <div className="min-w-0 flex-1 space-y-1">
+            <div className="min-w-0 flex-1 space-y-2">
               <Link
                 href={`/${locale}/products/${item.slug}`}
                 className="font-serif text-lg font-medium text-[#292525] hover:text-[#651E35]"
               >
                 {locale === "hi" ? item.nameHi : item.nameEn}
               </Link>
-              <p className="text-xs text-[#292525]/70">
+              <p className="text-xs text-[#575050]">
                 SKU: {item.sku} · {item.sizeCode ? `${item.sizeCode} · ` : ""}
                 {locale === "hi" && item.colorNameHi ? item.colorNameHi : item.colorNameEn}
               </p>
-              <p className="text-xs text-[#292525]/75">
-                {isHi ? "मात्रा:" : "Qty:"} <strong>{item.quantity}</strong>{" "}
-                {item.unit === "METER" ? (isHi ? "मीटर" : "m") : isHi ? "पीस" : "pcs"} ×{" "}
-                {formatInr(parseInrToPaise(item.unitPrice), locale)}
-              </p>
+              <div className="flex flex-wrap items-center gap-3 text-xs text-[#292525]">
+                <div
+                  role="group"
+                  aria-label={isHi ? "मात्रा बदलें" : "Adjust item quantity"}
+                  className="inline-flex items-center border border-[#B89A62]/60 bg-[#FAF7F0]"
+                >
+                  <button
+                    type="button"
+                    disabled={busy || updatingVariantId === item.productVariantId}
+                    onClick={() => handleQuantityChange(item, -1)}
+                    aria-label={
+                      item.quantity <= (item.minOrderQuantity ?? 1)
+                        ? isHi
+                          ? "आइटम हटाएं"
+                          : "Remove item"
+                        : isHi
+                          ? "मात्रा घटाएं"
+                          : "Decrease quantity"
+                    }
+                    className="h-9 w-9 text-sm font-medium hover:bg-[#F2E9DC] disabled:opacity-40"
+                  >
+                    −
+                  </button>
+                  <span className="min-w-[3.5rem] px-2 text-center font-semibold">
+                    {item.quantity}{" "}
+                    {item.unit === "METER" ? (isHi ? "मी." : "m") : isHi ? "पीस" : "pcs"}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={
+                      busy ||
+                      updatingVariantId === item.productVariantId ||
+                      item.quantity >= item.availableQuantity
+                    }
+                    onClick={() => handleQuantityChange(item, 1)}
+                    aria-label={isHi ? "मात्रा बढ़ाएं" : "Increase quantity"}
+                    className="h-9 w-9 text-sm font-medium hover:bg-[#F2E9DC] disabled:opacity-40"
+                  >
+                    +
+                  </button>
+                </div>
+                <span className="text-[#575050]">
+                  × {formatInr(parseInrToPaise(item.unitPrice), locale)}
+                </span>
+              </div>
+              {item.availableQuantity <= 0 ? (
+                <p className="text-xs font-medium text-[#651E35]">
+                  {isHi
+                    ? "स्टॉक समाप्त — चेकआउट के लिए इसे हटाएं।"
+                    : "Out of stock — remove item before checkout."}
+                </p>
+              ) : item.quantity > item.availableQuantity ? (
+                <p className="text-xs font-medium text-[#651E35]">
+                  {isHi
+                    ? `केवल ${item.availableQuantity} उपलब्ध`
+                    : `Only ${item.availableQuantity} currently available`}
+                </p>
+              ) : null}
               {item.customizationNote && (
                 <p className="text-xs italic text-[#651E35]">
                   {isHi ? "नोट:" : "Note:"} {item.customizationNote}
@@ -544,53 +749,104 @@ export function CartCheckoutClient({
             onSubmit={handleCheckout}
             className="space-y-4 border-t border-[#F2E9DC] pt-4"
           >
-            <p className="text-xs font-semibold uppercase text-[#292525]">
-              {locale === "hi" ? "ऑनलाइन भुगतान विकल्प" : "Online Payment Option"}
-            </p>
-            <label className="flex cursor-pointer items-start gap-2.5 border border-[#B89A62]/40 p-3 text-xs">
-              <input
-                type="radio"
-                name="payOpt"
-                checked={paymentOption === "ADVANCE"}
-                onChange={() => setPaymentOption("ADVANCE")}
-                className="mt-0.5 accent-[#651E35]"
-              />
-              <div>
-                <p className="font-semibold text-[#651E35]">
-                  {summary.advancePercent}%{" "}
-                  {locale === "hi" ? "ऑनलाइन अग्रिम" : "Partial Advance Online"} (
-                  {formatInr(parseInrToPaise(summary.advanceAmount), locale)})
-                </p>
-                <p className="text-[#292525]/70">
+            <div className="space-y-2 border border-[#B89A62]/30 bg-[#FAF7F0] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label
+                  htmlFor="checkout-measurement-profile"
+                  className="flex items-center gap-1.5 text-xs font-semibold text-[#292525]"
+                >
+                  <Ruler className="h-3.5 w-3.5 text-[#651E35]" />
+                  <span>
+                    {locale === "hi"
+                      ? "माप प्रोफ़ाइल संलग्न करें (वैकल्पिक)"
+                      : "Attach Measurement Profile (Optional)"}
+                  </span>
+                </label>
+                <Link
+                  href={`/${locale}/account?tab=measurements`}
+                  className="text-[11px] font-medium text-[#651E35] underline underline-offset-2"
+                >
+                  {locale === "hi" ? "माप जोड़ें / संपादित करें" : "Add / Edit Measurements"}
+                </Link>
+              </div>
+              {measurementProfiles.length > 0 ? (
+                <select
+                  id="checkout-measurement-profile"
+                  value={selectedMeasurementId}
+                  onChange={(e) =>
+                    setSelectedMeasurementId(e.target.value ? Number(e.target.value) : "")
+                  }
+                  className="h-11 w-full border border-[#B89A62]/50 bg-white px-3 text-xs text-[#292525]"
+                >
+                  <option value="">
+                    {locale === "hi"
+                      ? "स्टैंडर्ड साइज या स्टूडियो ट्रायल में माप दें"
+                      : "Standard sizing / measure at New Delhi studio trial"}
+                  </option>
+                  {measurementProfiles.map((mp) => (
+                    <option key={mp.MeasurementProfileId} value={mp.MeasurementProfileId}>
+                      {mp.ProfileLabel} ({mp.GarmentType} · {mp.Unit})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <p className="text-[11px] text-[#575050]">
                   {locale === "hi"
-                    ? `शेष ${formatInr(parseInrToPaise(summary.remainingAtPickup), locale)} पिकअप के समय देय`
-                    : `Remaining ${formatInr(parseInrToPaise(summary.remainingAtPickup), locale)} payable at studio pickup`}
+                    ? "कस्टम फिटिंग या बदलाव वाले परिधानों के लिए आप माप पुस्तिका से प्रोफ़ाइल जोड़ सकती हैं।"
+                    : "No saved profiles yet — standard sizes require none, or add one for tailored fitting."}
                 </p>
-              </div>
-            </label>
+              )}
+            </div>
 
-            <label className="flex cursor-pointer items-start gap-2.5 border border-[#B89A62]/40 p-3 text-xs">
-              <input
-                type="radio"
-                name="payOpt"
-                checked={paymentOption === "FULL_PAYMENT"}
-                onChange={() => setPaymentOption("FULL_PAYMENT")}
-                className="mt-0.5 accent-[#651E35]"
-              />
-              <div>
-                <p className="font-semibold text-[#292525]">
-                  100% {locale === "hi" ? "पूर्ण ऑनलाइन भुगतान" : "Full Online Payment"} (
-                  {formatInr(parseInrToPaise(summary.total), locale)})
-                </p>
-              </div>
-            </label>
+            <fieldset className="space-y-2">
+              <legend className="text-xs font-semibold uppercase text-[#292525]">
+                {locale === "hi" ? "ऑनलाइन भुगतान विकल्प" : "Online Payment Option"}
+              </legend>
+              <label className="flex cursor-pointer items-start gap-2.5 border border-[#B89A62]/40 p-3 text-xs">
+                <input
+                  type="radio"
+                  name="payOpt"
+                  checked={paymentOption === "ADVANCE"}
+                  onChange={() => setPaymentOption("ADVANCE")}
+                  className="mt-0.5 accent-[#651E35]"
+                />
+                <div>
+                  <p className="font-semibold text-[#651E35]">
+                    {summary.advancePercent}%{" "}
+                    {locale === "hi" ? "ऑनलाइन अग्रिम" : "Partial Advance Online"} (
+                    {formatInr(parseInrToPaise(summary.advanceAmount), locale)})
+                  </p>
+                  <p className="text-[#575050]">
+                    {locale === "hi"
+                      ? `शेष ${formatInr(parseInrToPaise(summary.remainingAtPickup), locale)} पिकअप के समय देय`
+                      : `Remaining ${formatInr(parseInrToPaise(summary.remainingAtPickup), locale)} payable at studio pickup`}
+                  </p>
+                </div>
+              </label>
+
+              <label className="flex cursor-pointer items-start gap-2.5 border border-[#B89A62]/40 p-3 text-xs">
+                <input
+                  type="radio"
+                  name="payOpt"
+                  checked={paymentOption === "FULL_PAYMENT"}
+                  onChange={() => setPaymentOption("FULL_PAYMENT")}
+                  className="mt-0.5 accent-[#651E35]"
+                />
+                <div>
+                  <p className="font-semibold text-[#292525]">
+                    100% {locale === "hi" ? "पूर्ण ऑनलाइन भुगतान" : "Full Online Payment"} (
+                    {formatInr(parseInrToPaise(summary.total), locale)})
+                  </p>
+                </div>
+              </label>
+            </fieldset>
 
             <div className="space-y-1 bg-[#FAF7F0] p-3 text-xs">
               <div className="flex justify-between font-semibold text-[#651E35]">
                 <span>{locale === "hi" ? "अभी ऑनलाइन देय:" : "Due Now Online:"}</span>
                 <span>{formatInr(parseInrToPaise(dueNowDisplay), locale)}</span>
               </div>
-              <div className="flex justify-between text-[#292525]/70">
+              <div className="flex justify-between text-[#575050]">
                 <span>{locale === "hi" ? "पिकअप पर शेष:" : "Balance at Pickup:"}</span>
                 <span>{formatInr(parseInrToPaise(duePickupDisplay), locale)}</span>
               </div>
@@ -607,6 +863,7 @@ export function CartCheckoutClient({
                 type="checkbox"
                 checked={acceptedPickupTerms}
                 aria-invalid={Boolean(termsError)}
+                aria-describedby={termsError ? "checkout-terms-error" : undefined}
                 onChange={(e) => {
                   setAcceptedPickupTerms(e.target.checked);
                   if (e.target.checked) setTermsError(null);
@@ -621,7 +878,7 @@ export function CartCheckoutClient({
             </label>
 
             {termsError && (
-              <p role="alert" className="text-xs text-[#651E35]">
+              <p id="checkout-terms-error" role="alert" className="text-xs text-[#651E35]">
                 {termsError}
               </p>
             )}

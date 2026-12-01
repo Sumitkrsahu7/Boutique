@@ -43,19 +43,74 @@ export function StorefrontHeaderClient({
   nav,
 }: StorefrontHeaderClientProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [bagCount, setBagCount] = useState<number | null>(null);
+  const pathname = usePathname() || `/${locale}`;
   const menuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
   const firstNavLinkRef = useRef<HTMLAnchorElement | null>(null);
+  const prevMenuOpenRef = useRef(false);
   const otherLocale = locale === "en" ? "hi" : "en";
 
   useEffect(() => {
-    if (!menuOpen) return;
+    function syncStoredCount() {
+      try {
+        const raw = window.sessionStorage.getItem("boutique_bag_count");
+        if (raw !== null) {
+          const parsed = Number(raw);
+          if (Number.isInteger(parsed) && parsed >= 0) setBagCount(parsed);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    function onBagCount(e: Event) {
+      const detail = (e as CustomEvent<{ count?: number }>).detail;
+      if (typeof detail?.count === "number" && detail.count >= 0) {
+        setBagCount(detail.count);
+        try {
+          window.sessionStorage.setItem("boutique_bag_count", String(detail.count));
+        } catch {
+          // ignore
+        }
+      }
+    }
+    syncStoredCount();
+    window.addEventListener("boutique:bag-count", onBagCount);
+    return () => window.removeEventListener("boutique:bag-count", onBagCount);
+  }, []);
+
+  useEffect(() => {
+    if (!menuOpen) {
+      if (prevMenuOpenRef.current) {
+        menuBtnRef.current?.focus();
+      }
+      prevMenuOpenRef.current = false;
+      return;
+    }
+    prevMenuOpenRef.current = true;
     firstNavLinkRef.current?.focus();
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
         setMenuOpen(false);
-        menuBtnRef.current?.focus();
+        return;
+      }
+      if (e.key === "Tab" && drawerRef.current) {
+        const focusables = Array.from(
+          drawerRef.current.querySelectorAll<HTMLElement>("a[href], button:not([disabled])"),
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -64,6 +119,8 @@ export function StorefrontHeaderClient({
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [menuOpen]);
+
+  const isActivePath = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
 
   const links = [
     { href: `/${locale}/collections`, label: nav.collections },
@@ -111,15 +168,23 @@ export function StorefrontHeaderClient({
           aria-label={locale === "hi" ? "मुख्य नेविगेशन" : "Primary navigation"}
           className="hidden items-center gap-3.5 xl:flex 2xl:gap-5"
         >
-          {links.map((l) => (
-            <Link
-              key={l.href}
-              href={l.href}
-              className="whitespace-nowrap text-[13px] font-medium text-[#292525]/90 transition-colors hover:text-[#651E35] 2xl:text-sm"
-            >
-              {l.label}
-            </Link>
-          ))}
+          {links.map((l) => {
+            const active = isActivePath(l.href);
+            return (
+              <Link
+                key={l.href}
+                href={l.href}
+                aria-current={active ? "page" : undefined}
+                className={`whitespace-nowrap text-[13px] font-medium transition-colors hover:text-[#651E35] 2xl:text-sm ${
+                  active
+                    ? "text-[#651E35] underline decoration-[#B89A62] decoration-2 underline-offset-8"
+                    : "text-[#292525]/90"
+                }`}
+              >
+                {l.label}
+              </Link>
+            );
+          })}
         </nav>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
@@ -139,6 +204,7 @@ export function StorefrontHeaderClient({
           <Link
             href={`/${locale}/account`}
             aria-label={nav.account}
+            aria-current={isActivePath(`/${locale}/account`) ? "page" : undefined}
             className="inline-flex h-11 w-11 items-center justify-center rounded-full text-[#292525] hover:bg-[#F2E9DC]"
           >
             <User className="h-5 w-5" />
@@ -152,70 +218,89 @@ export function StorefrontHeaderClient({
           </Link>
           <Link
             href={`/${locale}/cart`}
-            aria-label={nav.cart}
-            className="inline-flex h-11 items-center gap-1.5 bg-[#651E35] px-3 text-xs font-medium text-[#FAF7F0] transition-colors hover:bg-[#51162A] sm:px-3.5"
+            aria-label={bagCount && bagCount > 0 ? `${nav.cart} (${bagCount})` : nav.cart}
+            aria-current={isActivePath(`/${locale}/cart`) ? "page" : undefined}
+            className="inline-flex h-11 items-center gap-1.5 bg-[#651E35] px-3 text-xs font-medium text-[#FAF7F0] transition-colors hover:bg-[#4e1628] sm:px-3.5"
           >
             <ShoppingBag className="h-4 w-4 shrink-0" />
             <span className="hidden sm:inline">{nav.cart}</span>
+            {bagCount !== null && bagCount > 0 && (
+              <span className="inline-flex min-w-5 items-center justify-center bg-[#FAF7F0] px-1 text-[10px] font-bold text-[#651E35]">
+                {bagCount}
+              </span>
+            )}
           </Link>
         </div>
       </div>
 
       {menuOpen && (
-        <nav
-          id="mobile-storefront-nav"
-          aria-label={locale === "hi" ? "मोबाइल नेविगेशन" : "Mobile navigation"}
-          className="max-h-[calc(100dvh-7.5rem)] overflow-y-auto border-t border-[#B89A62]/30 bg-[#FAF7F0] px-4 py-3 xl:hidden"
+        <div
+          className="fixed inset-x-0 bottom-0 top-[7.25rem] z-30 bg-black/40 xl:hidden"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMenuOpen(false);
+          }}
         >
-          <div className="grid grid-cols-1 gap-1 pb-6">
-            {links.map((l, idx) => (
+          <nav
+            ref={drawerRef}
+            id="mobile-storefront-nav"
+            aria-label={locale === "hi" ? "मोबाइल नेविगेशन" : "Mobile navigation"}
+            className="max-h-[calc(100dvh-7.5rem)] overflow-y-auto border-t border-[#B89A62]/30 bg-[#FAF7F0] px-4 py-3 shadow-xl"
+          >
+            <div className="grid grid-cols-1 gap-1 pb-6">
+              {links.map((l, idx) => (
+                <Link
+                  key={l.href}
+                  ref={idx === 0 ? firstNavLinkRef : undefined}
+                  href={l.href}
+                  aria-current={isActivePath(l.href) ? "page" : undefined}
+                  onClick={() => setMenuOpen(false)}
+                  className="flex min-h-11 items-center border-b border-[#F2E9DC] px-2 text-sm font-medium text-[#292525] focus-visible:ring-2 focus-visible:ring-[#651E35] focus-visible:outline-none"
+                >
+                  {l.label}
+                </Link>
+              ))}
               <Link
-                key={l.href}
-                ref={idx === 0 ? firstNavLinkRef : undefined}
-                href={l.href}
+                href={`/${locale}/alterations-repairs`}
+                aria-current={isActivePath(`/${locale}/alterations-repairs`) ? "page" : undefined}
                 onClick={() => setMenuOpen(false)}
-                className="flex min-h-11 items-center border-b border-[#F2E9DC] px-2 text-sm font-medium text-[#292525] focus-visible:ring-2 focus-visible:ring-[#651E35] focus-visible:outline-none"
+                className="flex min-h-11 items-center border-b border-[#F2E9DC] px-2 text-sm font-medium text-[#292525]"
               >
-                {l.label}
+                {nav.alterations}
               </Link>
-            ))}
-            <Link
-              href={`/${locale}/alterations-repairs`}
-              onClick={() => setMenuOpen(false)}
-              className="flex min-h-11 items-center border-b border-[#F2E9DC] px-2 text-sm font-medium text-[#292525]"
-            >
-              {nav.alterations}
-            </Link>
-            <Link
-              href={`/${locale}/about-designer`}
-              onClick={() => setMenuOpen(false)}
-              className="flex min-h-11 items-center border-b border-[#F2E9DC] px-2 text-sm font-medium text-[#292525]"
-            >
-              {nav.about}
-            </Link>
-            <Link
-              href={`/${locale}/reviews`}
-              onClick={() => setMenuOpen(false)}
-              className="flex min-h-11 items-center border-b border-[#F2E9DC] px-2 text-sm font-medium text-[#292525]"
-            >
-              {nav.reviews}
-            </Link>
-            <Link
-              href={`/${locale}/account?tab=wishlist`}
-              onClick={() => setMenuOpen(false)}
-              className="flex min-h-11 items-center border-b border-[#F2E9DC] px-2 text-sm font-medium text-[#292525]"
-            >
-              {nav.wishlist}
-            </Link>
-            <Link
-              href={`/${locale}/faqs`}
-              onClick={() => setMenuOpen(false)}
-              className="flex min-h-11 items-center px-2 text-sm font-medium text-[#292525]"
-            >
-              {nav.faqs}
-            </Link>
-          </div>
-        </nav>
+              <Link
+                href={`/${locale}/about-designer`}
+                aria-current={isActivePath(`/${locale}/about-designer`) ? "page" : undefined}
+                onClick={() => setMenuOpen(false)}
+                className="flex min-h-11 items-center border-b border-[#F2E9DC] px-2 text-sm font-medium text-[#292525]"
+              >
+                {nav.about}
+              </Link>
+              <Link
+                href={`/${locale}/reviews`}
+                aria-current={isActivePath(`/${locale}/reviews`) ? "page" : undefined}
+                onClick={() => setMenuOpen(false)}
+                className="flex min-h-11 items-center border-b border-[#F2E9DC] px-2 text-sm font-medium text-[#292525]"
+              >
+                {nav.reviews}
+              </Link>
+              <Link
+                href={`/${locale}/account?tab=wishlist`}
+                onClick={() => setMenuOpen(false)}
+                className="flex min-h-11 items-center border-b border-[#F2E9DC] px-2 text-sm font-medium text-[#292525]"
+              >
+                {nav.wishlist}
+              </Link>
+              <Link
+                href={`/${locale}/faqs`}
+                aria-current={isActivePath(`/${locale}/faqs`) ? "page" : undefined}
+                onClick={() => setMenuOpen(false)}
+                className="flex min-h-11 items-center px-2 text-sm font-medium text-[#292525]"
+              >
+                {nav.faqs}
+              </Link>
+            </div>
+          </nav>
+        </div>
       )}
     </header>
   );

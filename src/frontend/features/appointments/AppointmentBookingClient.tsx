@@ -35,13 +35,29 @@ export function AppointmentBookingClient({
   const [serviceId, setServiceId] = useState<string>("");
   const [notes, setNotes] = useState("");
   const [loadingSlots, setLoadingSlots] = useState(true);
+  const [slotsError, setSlotsError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [needsAuth, setNeedsAuth] = useState(false);
   const [bookedCode, setBookedCode] = useState<string | null>(null);
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const sid = new URLSearchParams(window.location.search).get("serviceId");
+        if (sid && services.some((s) => String(s.serviceId) === sid)) {
+          setServiceId(sid);
+        }
+      } catch {
+        // ignore URL parse errors
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [services]);
+
   async function fetchSlots(targetMode: "IN_STORE" | "VIDEO") {
     setLoadingSlots(true);
+    setSlotsError(null);
     setSelectedSlotId(null);
     try {
       const res = await fetch(`/api/v1/appointments?scope=slots&mode=${targetMode}`);
@@ -54,7 +70,20 @@ export function AppointmentBookingClient({
         } else {
           setSelectedDate("");
         }
+      } else {
+        setSlotsError(
+          json?.error?.message ??
+            (locale === "hi"
+              ? "उपलब्ध समय स्लॉट लोड नहीं हो सके।"
+              : "Could not load available studio slots."),
+        );
       }
+    } catch {
+      setSlotsError(
+        locale === "hi"
+          ? "नेटवर्क त्रुटि: उपलब्ध स्लॉट लोड नहीं हो सके।"
+          : "Network error while loading studio time slots.",
+      );
     } finally {
       setLoadingSlots(false);
     }
@@ -63,22 +92,42 @@ export function AppointmentBookingClient({
   useEffect(() => {
     let active = true;
     async function init() {
-      const res = await fetch(`/api/v1/appointments?scope=slots&mode=${mode}`);
-      const json = await res.json().catch(() => null);
-      if (!active) return;
-      if (res.ok && Array.isArray(json?.data)) {
-        const list = json.data as SlotItem[];
-        setSlots(list);
-        setSelectedSlotId(null);
-        setSelectedDate(list.length > 0 ? list[0]!.slotDate : "");
+      setLoadingSlots(true);
+      setSlotsError(null);
+      try {
+        const res = await fetch(`/api/v1/appointments?scope=slots&mode=${mode}`);
+        const json = await res.json().catch(() => null);
+        if (!active) return;
+        if (res.ok && Array.isArray(json?.data)) {
+          const list = json.data as SlotItem[];
+          setSlots(list);
+          setSelectedSlotId(null);
+          setSelectedDate(list.length > 0 ? list[0]!.slotDate : "");
+        } else {
+          setSlotsError(
+            json?.error?.message ??
+              (locale === "hi"
+                ? "उपलब्ध समय स्लॉट लोड नहीं हो सके।"
+                : "Could not load available studio slots."),
+          );
+        }
+      } catch {
+        if (active) {
+          setSlotsError(
+            locale === "hi"
+              ? "नेटवर्क त्रुटि: उपलब्ध स्लॉट लोड नहीं हो सके।"
+              : "Network error while loading studio time slots.",
+          );
+        }
+      } finally {
+        if (active) setLoadingSlots(false);
       }
-      setLoadingSlots(false);
     }
     void init();
     return () => {
       active = false;
     };
-  }, [mode]);
+  }, [mode, locale]);
 
   const distinctDates = Array.from(new Set(slots.map((s) => s.slotDate)));
   const daySlots = slots.filter((s) => s.slotDate === selectedDate);
@@ -232,6 +281,7 @@ export function AppointmentBookingClient({
       <div className="grid gap-3 sm:grid-cols-2">
         <button
           type="button"
+          aria-pressed={mode === "IN_STORE"}
           onClick={() => setMode("IN_STORE")}
           className={`flex min-h-14 items-center gap-3 border p-4 text-left transition-colors ${
             mode === "IN_STORE"
@@ -256,6 +306,7 @@ export function AppointmentBookingClient({
 
         <button
           type="button"
+          aria-pressed={mode === "VIDEO"}
           onClick={() => setMode("VIDEO")}
           className={`flex min-h-14 items-center gap-3 border p-4 text-left transition-colors ${
             mode === "VIDEO"
@@ -304,17 +355,31 @@ export function AppointmentBookingClient({
             {locale === "hi" ? "1. उपलब्ध तिथि चुनें (IST)" : "1. Select Date (IST)"}
           </p>
           {loadingSlots ? (
-            <div className="mt-2 space-y-3">
+            <div className="mt-2 space-y-3" role="status" aria-label="Loading available slots">
               <div className="flex flex-wrap gap-2">
-                <div className="h-10 w-28 border border-[#B89A62]/30 bg-[#FAF7F0]" />
-                <div className="h-10 w-28 border border-[#B89A62]/30 bg-[#FAF7F0]" />
-                <div className="h-10 w-28 border border-[#B89A62]/30 bg-[#FAF7F0]" />
+                <div className="h-11 w-28 animate-pulse border border-[#B89A62]/30 bg-[#EFE7D9]" />
+                <div className="h-11 w-28 animate-pulse border border-[#B89A62]/30 bg-[#EFE7D9]" />
+                <div className="h-11 w-28 animate-pulse border border-[#B89A62]/30 bg-[#EFE7D9]" />
               </div>
               <div className="grid gap-2 sm:grid-cols-3">
-                <div className="h-14 border border-[#B89A62]/25 bg-[#FAF7F0]" />
-                <div className="h-14 border border-[#B89A62]/25 bg-[#FAF7F0]" />
-                <div className="h-14 border border-[#B89A62]/25 bg-[#FAF7F0]" />
+                <div className="h-14 animate-pulse border border-[#B89A62]/25 bg-[#EFE7D9]" />
+                <div className="h-14 animate-pulse border border-[#B89A62]/25 bg-[#EFE7D9]" />
+                <div className="h-14 animate-pulse border border-[#B89A62]/25 bg-[#EFE7D9]" />
               </div>
+            </div>
+          ) : slotsError ? (
+            <div
+              role="alert"
+              className="mt-2 flex flex-wrap items-center justify-between gap-3 border border-[#651E35] bg-[#651E35]/10 p-4 text-xs text-[#651E35]"
+            >
+              <span>{slotsError}</span>
+              <button
+                type="button"
+                onClick={() => fetchSlots(mode)}
+                className="min-h-11 border border-[#651E35] bg-white px-4 font-medium text-[#651E35] hover:bg-[#651E35] hover:text-white"
+              >
+                {locale === "hi" ? "पुनः प्रयास करें" : "Retry"}
+              </button>
             </div>
           ) : distinctDates.length === 0 ? (
             <p className="mt-2 border border-[#B89A62]/30 bg-[#FAF7F0] p-4 text-xs text-[#651E35]">
@@ -328,6 +393,7 @@ export function AppointmentBookingClient({
                 <button
                   key={d}
                   type="button"
+                  aria-pressed={selectedDate === d}
                   onClick={() => {
                     setSelectedDate(d);
                     setSelectedSlotId(null);
@@ -347,7 +413,7 @@ export function AppointmentBookingClient({
           )}
         </div>
 
-        {!loadingSlots && daySlots.length > 0 && (
+        {!loadingSlots && !slotsError && daySlots.length > 0 && (
           <div>
             <p className="text-xs font-medium uppercase">
               {locale === "hi" ? "2. समय स्लॉट चुनें (IST)" : "2. Select Time Slot (IST)"}
@@ -357,6 +423,7 @@ export function AppointmentBookingClient({
                 <button
                   key={slot.availabilitySlotId}
                   type="button"
+                  aria-pressed={selectedSlotId === slot.availabilitySlotId}
                   onClick={() => setSelectedSlotId(slot.availabilitySlotId)}
                   className={`min-h-12 border p-3 text-left text-xs transition-colors ${
                     selectedSlotId === slot.availabilitySlotId

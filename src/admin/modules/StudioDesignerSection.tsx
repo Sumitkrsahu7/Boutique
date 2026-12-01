@@ -93,17 +93,23 @@ export function StudioDesignerSection({
 
   async function openDrBuilder(id: number) {
     setActiveDrId(id);
-    const res = await fetch(`/api/admin/design-requests?id=${id}`);
-    const json = await res.json().catch(() => null);
-    if (res.ok && json?.ok && json.data) {
-      setActiveDrDetail(json.data);
-      const curStatus = json.data.request?.Status;
-      if (
-        curStatus &&
-        DESIGN_REQUEST_STATUSES.includes(curStatus as (typeof DESIGN_REQUEST_STATUSES)[number])
-      ) {
-        setNextDrStatus(curStatus as (typeof DESIGN_REQUEST_STATUSES)[number]);
+    try {
+      const res = await fetch(`/api/admin/design-requests?id=${id}`);
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.ok && json.data) {
+        setActiveDrDetail(json.data);
+        const curStatus = json.data.request?.Status;
+        if (
+          curStatus &&
+          DESIGN_REQUEST_STATUSES.includes(curStatus as (typeof DESIGN_REQUEST_STATUSES)[number])
+        ) {
+          setNextDrStatus(curStatus as (typeof DESIGN_REQUEST_STATUSES)[number]);
+        }
+      } else {
+        setBanner(json?.error?.message ?? "Could not load design request details.");
       }
+    } catch {
+      setBanner("Network error while loading design request details.");
     }
   }
 
@@ -183,7 +189,7 @@ export function StudioDesignerSection({
     <div className="grid gap-6 text-xs lg:grid-cols-12">
       <div className="space-y-3 lg:col-span-5">
         {designReqs.length === 0 ? (
-          <div className="border border-[#B89A62]/35 bg-white p-5 text-[#292525]/65">
+          <div className="border border-[#B89A62]/35 bg-white p-5 text-[#575050]">
             No custom design requests submitted yet.
           </div>
         ) : (
@@ -195,7 +201,7 @@ export function StudioDesignerSection({
                   <p className="text-sm font-medium">
                     {dr.GarmentCategory} — {dr.CustomerName}
                   </p>
-                  <p className="text-[#292525]/65">
+                  <p className="text-[#575050]">
                     Status: <strong>{dr.Status}</strong>
                     {dr.QuotationCode ? ` · Quote: ${dr.QuotationCode}` : ""}
                   </p>
@@ -315,6 +321,7 @@ export function StudioDesignerSection({
                     <textarea
                       required
                       rows={2}
+                      aria-label="Reply or studio note"
                       value={commentBody}
                       onChange={(e) => setCommentBody(e.target.value)}
                       placeholder="Write a clarification question, swatch recommendation, or internal tailoring note..."
@@ -456,6 +463,7 @@ export function StudioDesignerSection({
               </div>
               <textarea
                 rows={2}
+                aria-label="Quotation terms snapshot"
                 value={quoteTerms}
                 onChange={(e) => setQuoteTerms(e.target.value)}
                 className="w-full border p-2"
