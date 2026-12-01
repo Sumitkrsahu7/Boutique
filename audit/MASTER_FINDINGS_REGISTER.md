@@ -403,3 +403,12 @@ All **47** files matching `src/app/api/**/route.ts` were inspected:
 | `REVIEW-005` | SSR / SEO | Remaining 15 `[locale]/**/page.tsx` routes, `layout.tsx`, `robots.ts`, and `sitemap.ts` called `getEnv().APP_URL` directly | Standardized all remaining storefront pages, `layout.tsx`, `robots.ts`, and `sitemap.ts` onto `getSafeAppUrl()` + `formatPageMetadataAlternates()` | **Fixed & Verified** (unit + `next build`) |
 | `REVIEW-006` | Database / Rollback | `006_rollback_backend_reliability_hardening.sql` dropped new tables unconditionally despite header comment | Added `:on error exit` and `THROW 50010`/`50011` non-empty table guards plus accurate manual recovery notes | **Verified by Inspection** (not executed) |
 | `REVIEW-007` | Testing / Env Isolation | Integration suites & `run-jobs.ts` allowed `.env.local` (`db83994`) to overwrite `DB_*` test overrides; `end-to-end-workflows.test.ts` reused static session `TokenHash` | Added `env-loader.ts` (`loadEnvLocalPreservingOverrides`, `assertIsolatedTestDatabase` restricting runs to local `BoutiqueStudioDB_Test`), wired into tests/`run-jobs.ts`, and randomized test `TokenHash` | **Fixed & Verified** (`25/25` SQL integration + unit) |
+
+---
+
+## 12. Phase 2.2 Working-Tree Repair & Integration Repeatability (`2026-12-01`)
+
+*See [`PHASE_2_2_FINAL_VERIFICATION.md`](file:///d:/GovindUncle/audit/PHASE_2_2_FINAL_VERIFICATION.md) for complete exit codes and isolation evidence.*
+
+- Restored uncommitted IDE formatting & `Number(recId)`/`Number(rawRecId)` regression in `src/database/repositories/commerce.repository.ts` back to committed `697e0ae` (verified Prettier clean and returning numeric `reconciliationId`s).
+- Replaced hardcoded `'2099-12-15'` fixture in `tests/integration/db-concurrency.test.ts` with `allocateUniqueFutureSlotDate()`, tracked dependent `AppointmentId`s before `AvailabilitySlotId`s in `afterAll`, replaced empty `catch {}` with explicit SQL `229` reporting + least-privilege `UPDATE` neutralization while throwing loudly on any non-`229` error, and verified two consecutive `BoutiqueStudioDB_Test` integration runs (`25/25` twice, `exit 0`) without manual DB cleanup between runs.

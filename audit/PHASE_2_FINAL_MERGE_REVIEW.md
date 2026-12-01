@@ -1,21 +1,21 @@
 # Phase 2 Final Merge Review (`main` .. `feature/backend-reliability-hardening`)
 
-**Review Date:** 2026-11-30  
-**Repository:** `d:\GovindUncle` (`Sumitkrsahu7/Boutique`)  
-**Base (`main`):** `8849c1d`  
-**Reviewed Branch (`feature/backend-reliability-hardening`):** Phase 2 (`4c0030b`) + Phase 2.1 pre-merge remediation (see [`PHASE_2_1_REMEDIATION_REPORT.md`](file:///d:/GovindUncle/audit/PHASE_2_1_REMEDIATION_REPORT.md))  
-**Review Mode:** Initial Read-Only Audit + Post-Phase-2.1 Verification Update
+- **Review Date:** 2026-12-01 *(originally 2026-11-30; updated after Phase 2.1 `697e0ae` and Phase 2.2 verification)*
+- **Repository:** `d:\GovindUncle` (`Sumitkrsahu7/Boutique`)
+- **Base (`main`):** `8849c1d`
+- **Reviewed Branch (`feature/backend-reliability-hardening`):** `697e0ae` + uncommitted Phase 2.2 test repeatability & audit updates (see [`PHASE_2_2_FINAL_VERIFICATION.md`](file:///d:/GovindUncle/audit/PHASE_2_2_FINAL_VERIFICATION.md))
+- **Review Mode:** Independent Verification & Reconciliation (`src/` matches `697e0ae`)
 
 ---
 
 ## 1. Executive Summary
 
-Across `main` (`8849c1d`) to `feature/backend-reliability-hardening`, Phase 2 delivered core backend reliability, deadlock-prevention, payment/webhook reconciliation, inventory locking, and observability improvements (`db` migration `006`, `tx.ts`, `commerce.repository.ts`, `webhooks/razorpay/route.ts`, `admin/refunds/route.ts`, `admin/reconciliations/route.ts`, `internal/jobs/maintenance/route.ts`), alongside local dev HMR loop fixes (`Start-Local.ps1`), Render SSR fallback (`getSafeAppUrl`), and `docs/` untracking (`4c0030b`).
+Across `main` (`8849c1d`) to `feature/backend-reliability-hardening` (`697e0ae` + Phase 2.2 test repair), Phase 2 delivered core backend reliability, deadlock-prevention, payment/webhook reconciliation, inventory locking, and observability improvements (`db` migration `006`, `tx.ts`, `commerce.repository.ts`, `webhooks/razorpay/route.ts`, `admin/refunds/route.ts`, `admin/reconciliations/route.ts`, `internal/jobs/maintenance/route.ts`), alongside local dev HMR loop fixes (`Start-Local.ps1`), SSR URL handling (`getSafeAppUrl()`), and `docs/` untracking (`4c0030b`).
 
-All seven findings identified during the initial read-only review (`REVIEW-001` through `REVIEW-007`) were resolved in Phase 2.1 and re-verified across `BoutiqueStudioDB_Test` (`25/25` SQL integration tests), `39/39` unit specs, `19/19` security specs, `format:check`, `typecheck`, `lint`, `job:maintenance`, and `next build`.
+All seven findings identified during the initial read-only review (`REVIEW-001` through `REVIEW-007`) were resolved in `697e0ae`, and the two blockers later discovered on `2026-12-01` (uncommitted `commerce.repository.ts` formatting/bigint drift and non-idempotent `'2099-12-15'` fixture teardown in `tests/integration/db-concurrency.test.ts`) were repaired and verified in Phase 2.2 across two consecutive `BoutiqueStudioDB_Test` integration runs (`25/25` twice), `39/39` unit specs, `19/19` security specs, `format:check`, `typecheck`, `lint`, `job:maintenance`, `next build`, and `git diff --check`. See [`PHASE_2_2_FINAL_VERIFICATION.md`](file:///d:/GovindUncle/audit/PHASE_2_2_FINAL_VERIFICATION.md).
 
-### **Final Merge Verdict: `READY TO MERGE`**
-*(Code, tests, rollback guards, and attribution resolved in Phase 2.1; target runtime DBs `db83994` / `BoutiqueStudioDB` still require pending migrations prior to live traffic.)*
+### **Final Verdict: `READY FOR FINAL MERGE REVIEW`**
+*(Uncommitted Phase 2.2 changes in `tests/integration/db-concurrency.test.ts` and `audit/` remain to be reviewed and committed on `feature/backend-reliability-hardening`; target runtime DBs `db83994` / `BoutiqueStudioDB` still require pending migrations prior to live traffic.)*
 
 ---
 
@@ -40,17 +40,19 @@ In commit `4c0030b`, `git rm -r --cached docs` + `.gitignore` removed all 18 fil
 
 ## 3. Critical Backend Code Review
 
-### Findings Summary
+### Historical Findings Summary (`REVIEW-001` – `REVIEW-007`)
 
-| ID | Severity | File & Lines | Finding Description | Impact |
-|---|---|---|---|---|
-| `REVIEW-001` | **HIGH** | [`src/app/api/admin/refunds/route.ts`](file:///d:/GovindUncle/src/app/api/admin/refunds/route.ts#L451-L599) | **`PATCH /api/admin/refunds` lacks concurrency locking & retries blindly if Razorpay lookup fails:** (1) `SELECT` on line 452 acquires no `PROCESSING` lock before `createRazorpayRefund` (line 571), allowing concurrent `RETRY_GATEWAY` requests to issue duplicate refunds. (2) Lines 509–514 swallow gateway read failures with `.catch(() => null)` / `.catch(() => [])`, treating a failed Razorpay check as "no refund exists" and executing `createRazorpayRefund` anyway. (3) Line 571 lacks `try/catch`, returning an unhandled `500` instead of `STUCK_REFUND`/`504` on timeout. | Duplicate Razorpay refund payouts or unhandled `500` during admin recovery. |
-| `REVIEW-002` | **HIGH** | [`4c0030b`](file:///d:/GovindUncle/.gitignore#L49-L51) | **Merging `4c0030b` deletes `docs/` on `main`**, removing `docs/IMAGE_LICENSES.md` and `02-database-erd-and-schema.md` from remote repository history going forward. | Loss of tracked asset licensing attribution & ERD on `main`. |
-| `REVIEW-003` | **MEDIUM** | [`src/app/api/health/route.ts`](file:///d:/GovindUncle/src/app/api/health/route.ts#L29-L48) | **`/api/health` queries wrong `JobName` & reconciliation `Status`:** Queries `JobName = 'RESERVATION_MAINTENANCE'` whereas [`commerce.repository.ts`](file:///d:/GovindUncle/src/database/repositories/commerce.repository.ts#L99) inserts `'RESERVATION_AND_PAYMENT_MAINTENANCE'`, so `maintenanceJob` always returns `null`. Also counts `Status IN ('OPEN', 'IN_PROGRESS')` instead of `('OPEN', 'UNDER_REVIEW')` (`CK_PRec_Status`). | Broken operational monitoring / false healthy silence on `UNDER_REVIEW` anomalies. |
-| `REVIEW-004` | **MEDIUM** | [`src/app/api/admin/refunds/route.ts`](file:///d:/GovindUncle/src/app/api/admin/refunds/route.ts#L398) & [`commerce.repository.ts`](file:///d:/GovindUncle/src/database/repositories/commerce.repository.ts#L1684-L1693) | **`POST /api/admin/refunds` sets `REFUNDED` immediately upon `gwRefundId` return:** If Razorpay later emits `refund.failed` asynchronously, `finalizeRefundSettlementTx` hits `if (row.RefundStatus === "REFUNDED") return alreadyFinalized: true` without flagging `PaymentReconciliations`. | Late async `refund.failed` webhook silently ignored without alerting finance. |
-| `REVIEW-005` | **MEDIUM** | [`src/app/(storefront)/[locale]/*/page.tsx`](file:///d:/GovindUncle/src/frontend/lib/storefront-data.ts#L10-L25) | **Partial React `#441` guard:** Only `[locale]/page.tsx` was updated to use `getSafeAppUrl()`; 15 other storefront pages (`collections`, `products/[slug]`, `cart`, `checkout`, etc.) + `robots.ts` + `sitemap.ts` still call `getEnv().APP_URL` directly. | Misconfigured production env throws React `#441` on secondary storefront routes. |
-| `REVIEW-006` | **MEDIUM** | [`database/rollbacks/006_rollback_backend_reliability_hardening.sql`](file:///d:/GovindUncle/database/rollbacks/006_rollback_backend_reliability_hardening.sql#L4-L46) | **Rollback drops new tables unconditionally despite comment:** Comment line 4 claims non-empty tables are preserved, yet lines 40–46 run `DROP TABLE`. Also leaves `006` stored procedures (`sp_ReserveInventoryForOrder`, `sp_ReleaseInventoryForOrder`, `sp_ExpireStaleReservations`) and 5 `PaymentWebhookEvents` columns intact. | Accidental reconciliation/job data loss if rollback is executed carelessly. |
-| `REVIEW-007` | **MEDIUM** | [`tests/integration/*.test.ts`](file:///d:/GovindUncle/tests/integration/backend-reliability.test.ts#L19-L26) | **Integration env override bug & HTTP route test gap:** Integration suites only preserve `DB_NAME`, overwriting `DB_SERVER`/`DB_USER`/`DB_PASSWORD`/`DB_TRUST_SERVER_CERT` with `.env.local` (currently MonsterASP `db83994`). Additionally, HTTP routes (`/api/webhooks/razorpay`, `/api/admin/refunds`, `/api/admin/reconciliations`, `/api/internal/jobs/maintenance`) and `DUPLICATE_OR_EXCESS_CAPTURE` are not invoked end-to-end via HTTP integration tests. | `npm run test:integration` cannot isolate to `BoutiqueStudioDB_Test` while `.env.local` points to MonsterASP. |
+*Historical findings from `4c0030b` are preserved below alongside their verified Phase 2.1 (`697e0ae`) resolution status.*
+
+| ID | Severity | File & Lines | Historical Finding Description (`4c0030b`) | Impact | Phase 2.1 Status (`697e0ae`) |
+|---|---|---|---|---|---|
+| `REVIEW-001` | **HIGH** | [`src/app/api/admin/refunds/route.ts`](file:///d:/GovindUncle/src/app/api/admin/refunds/route.ts#L442-L488), [`commerce.repository.ts`](file:///d:/GovindUncle/src/database/repositories/commerce.repository.ts#L2022-L2540) | `PATCH /api/admin/refunds` lacked concurrency locking, swallowed gateway GET errors, and omitted `try/catch` around `createRazorpayRefund`. | Duplicate Razorpay refund payouts or unhandled `500` during recovery. | **Resolved (`697e0ae`)** — Leased `'PROCESSING'` claim in `executeRefundReconciliationWorkflow`, fail-closed lookup, `expectedClaimUpdatedAtUtc` fence, `try/catch` |
+| `REVIEW-002` | **HIGH** | [`IMAGE_LICENSES.md`](file:///d:/GovindUncle/IMAGE_LICENSES.md), [`.gitignore`](file:///d:/GovindUncle/.gitignore#L49-L51) | Merging `4c0030b` deleted `docs/` (including `docs/IMAGE_LICENSES.md`) from `main`. | Loss of tracked asset licensing attribution on `main`. | **Resolved (`697e0ae`)** — Root `IMAGE_LICENSES.md` tracked cleanly in Git; `docs/` remains gitignored per user preference |
+| `REVIEW-003` | **MEDIUM** | [`src/app/api/health/route.ts`](file:///d:/GovindUncle/src/app/api/health/route.ts#L29-L48) | `/api/health` queried wrong `JobName` (`'RESERVATION_MAINTENANCE'`) and reconciliation status (`'IN_PROGRESS'`). | Broken operational monitoring / blind spot on `UNDER_REVIEW` rows. | **Resolved (`697e0ae`)** — Fixed to `'RESERVATION_AND_PAYMENT_MAINTENANCE'` and `Status IN ('OPEN', 'UNDER_REVIEW')` |
+| `REVIEW-004` | **MEDIUM** | [`commerce.repository.ts`](file:///d:/GovindUncle/src/database/repositories/commerce.repository.ts#L1782-L1837), [`webhooks/razorpay/route.ts`](file:///d:/GovindUncle/src/app/api/webhooks/razorpay/route.ts#L370-L387) | Asynchronous `refund.failed` arriving after `'REFUNDED'` settlement was silently ignored without reconciliation alerting. | Late async `refund.failed` ignored without alerting finance. | **Resolved (`697e0ae`)** — Preserves `'REFUNDED'` balances and records idempotent `PaymentReconciliations` (`OTHER`) + `OrderStatusHistory` entry |
+| `REVIEW-005` | **MEDIUM** | [`storefront-data.ts`](file:///d:/GovindUncle/src/frontend/lib/storefront-data.ts#L10-L24), [`layout.tsx`](file:///d:/GovindUncle/src/app/layout.tsx), [`robots.ts`](file:///d:/GovindUncle/src/app/robots.ts), [`sitemap.ts`](file:///d:/GovindUncle/src/app/sitemap.ts) | 15 secondary `[locale]` pages + `layout.tsx`/`robots.ts`/`sitemap.ts` called `getEnv().APP_URL` directly instead of `getSafeAppUrl()`. | Misconfigured production env throws React `#441` on secondary routes. | **Resolved (`697e0ae`)** — All 16 storefront pages, `layout.tsx`, `robots.ts`, and `sitemap.ts` standardized on `getSafeAppUrl()` |
+| `REVIEW-006` | **MEDIUM** | [`006_rollback_backend_reliability_hardening.sql`](file:///d:/GovindUncle/database/rollbacks/006_rollback_backend_reliability_hardening.sql) | Rollback dropped new tables unconditionally despite header comment claiming non-empty preservation. | Accidental reconciliation/job data loss if rollback run carelessly. | **Resolved (`697e0ae`)** — Added `:on error exit`, `THROW 50010`/`50011` non-empty table guards, and recovery notes *(unexecuted)* |
+| `REVIEW-007` | **MEDIUM** | [`env-loader.ts`](file:///d:/GovindUncle/src/database/connection/env-loader.ts), [`tests/integration/*.test.ts`](file:///d:/GovindUncle/tests/integration/backend-reliability.test.ts) | Integration suites allowed `.env.local` (`db83994`) to overwrite `DB_*` test overrides; HTTP webhook/reconciliation coverage incomplete. | `test:integration` could not isolate `BoutiqueStudioDB_Test` when `.env.local` used MonsterASP. | **Resolved (`697e0ae`)** — `loadEnvLocalPreservingOverrides()` + `assertIsolatedTestDatabase()` + added webhook/health/refund SQL tests |
 
 ### Detailed Module Assessment
 - **`commerce.repository.ts`:**
@@ -73,12 +75,12 @@ In commit `4c0030b`, `git rm -r --cached docs` + `.gitignore` removed all 18 fil
 | Pickup Consumption Idempotency | `dbo.sp_ConsumeInventoryForOrder` atomic `OnHand`/`Reserved` deduction | **Verified** (`BoutiqueStudioDB_Test`: double execution deducts once) |
 | Concurrent Payment Creation | `<45s` `PENDING` mutex + `<25m` reuse + `UX_PaymentTx_OneOrderPerPayment` | **Verified (SQL + spied Razorpay)** (`3` concurrent tabs -> 1 gateway call, 2x `PAYMENT_CREATION_IN_PROGRESS`) |
 | Verify vs Webhook Capture Race | Shared `captureVerifiedGatewayPaymentTx` (`Orders -> Payments -> PaymentTransactions`) | **Verified (SQL)** (parallel `CLIENT_VERIFY` + `WEBHOOK` -> `PaidAmount` incremented once) |
-| Duplicate Webhooks | `PaymentWebhookEvents` unique `ExternalEventId` (`UPDLOCK, HOLDLOCK`), short-circuits `PROCESSED` | **Code-verified + `006` index** *(not invoked via HTTP route test)* |
+| Duplicate Webhooks | `PaymentWebhookEvents` unique `ExternalEventId` (`UPDLOCK, HOLDLOCK`), short-circuits `PROCESSED` | **Verified via HTTP handler (SQL)** (`/api/webhooks/razorpay` handler tested in `BoutiqueStudioDB_Test`) |
 | Out-of-Order Events (`FAILED -> CAPTURED`) | Allows `FAILED -> CAPTURED` when order payable; rejects tampered paise via `AMOUNT_MISMATCH` | **Verified (SQL)** (`BoutiqueStudioDB_Test`: `FAILED` recovered to `CAPTURED` cleanly) |
 | Late Payment Capture (`EXPIRY`/`CANCEL`) | Records `PaymentTransactions = CAPTURED`, auto `PENDING_APPROVAL` refund + `PaymentReconciliations` | **Verified (SQL)** (`LATE_CAPTURE_AFTER_CANCEL` created, `Orders.PaidAmount` unchanged) |
-| Overpayment (`Paid + Amt > Total`) | `wouldExceedTotal` check in `captureVerifiedGatewayPaymentTx` + SQL `CK_Ord_PaidMax` (`005`) | **Code-verified** *(no dedicated integration spec exercising excess capture branch yet)* |
-| Concurrent Partial Refunds | `PUT`/`POST /api/admin/refunds` lock `Orders -> Payments -> Refunds` + sum headroom check | **Partially verified** (`finalizeRefundSettlementTx` verified in SQL; `POST` HTTP concurrency only code-verified; **`PATCH` lacks lock `REVIEW-001`**) |
-| Ambiguous Gateway Timeout | `withGatewayTimeout(12s)` + `classifyGatewayError` keeps `'PROCESSING'` & logs `STUCK_REFUND` | **Unit-tested (`classifyGatewayError`) + Code-verified** (`POST` ok; **`PATCH` recovery unsafe per `REVIEW-001`**) |
+| Overpayment (`Paid + Amt > Total`) | `wouldExceedTotal` check in `captureVerifiedGatewayPaymentTx` + SQL `CK_Ord_PaidMax` (`005`) | **Code-verified** *(no dedicated integration spec exercising `DUPLICATE_OR_EXCESS_CAPTURE` branch yet)* |
+| Concurrent Partial Refunds / Retry Lease | `PUT`/`POST /api/admin/refunds` lock `Orders -> Payments -> Refunds`; `PATCH` delegates to `executeRefundReconciliationWorkflow` leased `'PROCESSING'` claim + `expectedClaimUpdatedAtUtc` fence | **Verified (`697e0ae`, SQL + spied Razorpay)** (`executeRefundReconciliationWorkflow` concurrency & stale fence verified; `/api/admin/refunds` HTTP wrapper itself unmocked) |
+| Ambiguous Gateway Timeout | `withGatewayTimeout(12s)` + `classifyGatewayError` keeps `'PROCESSING'`, logs `STUCK_REFUND`, and fails closed on lookup error | **Verified (`697e0ae`, Unit + SQL w/ spied Razorpay)** |
 
 ---
 
@@ -99,39 +101,43 @@ In commit `4c0030b`, `git rm -r --cached docs` + `.gitignore` removed all 18 fil
 
 ---
 
-## 7. Test Evidence & Fresh Verification Status
+## 7. Test Evidence & Verification Status
 
-| Check | Status (Pre-2.1 `4c0030b` -> Post-2.1) | Scope & Caveats |
+| Check | Status (Post-Phase 2.3 Verification) | Scope & Caveats |
 |---|---|---|
-| `npm run format:check` | **PASS** *(re-verified post-2.1)* | All matching `src/` and `tests/` files conform |
-| `npm run typecheck` | **PASS** *(re-verified post-2.1)* | Strict `tsc --noEmit`, `0` errors |
-| `npm run lint` | **PASS** *(re-verified post-2.1)* | `eslint .`, `0` errors/warnings |
-| `npm run test:unit` | **PASS (`39/39`)** *(re-verified post-2.1)* | Mocked DB/storefront dependencies (`+5` specs covering `/api/health`, `getSafeAppUrl`, `env-loader`, `classifyGatewayError`) |
-| `npm run test:security` | **PASS (`19/19`)** *(re-verified post-2.1)* | Static/unit security checks (no live DB) |
-| `npm run build` | **PASS (`76/76` routes)** *(re-verified post-2.1)* | `next build --webpack` (`Next.js 16.4.6`) |
-| `npm run test:integration` | **PASS (`25/25`)** *(re-verified post-2.1)* | Real local SQL Server `BoutiqueStudioDB_Test` (`001`–`006`, user `boutique_app`), Razorpay API spied |
-| `npm run job:maintenance` | **PASS (`jobRunId: "9"`, `ok: true`)** *(re-verified post-2.1)* | Real local SQL Server `BoutiqueStudioDB_Test` (`111ms`) |
-| Live Razorpay HTTPS API / Multi-Node | **NOT EXECUTED** | `createRazorpayOrder`/`createRazorpayRefund` spied in tests; no live `api.razorpay.com` network round-trips |
+| `npm run format:check` | **PASS** (`exit 0`) | All `src/**/*.{ts,tsx,css}` and `tests/**/*.ts` pass Prettier |
+| `npm run typecheck` | **PASS** (`exit 0`) | Strict `tsc --noEmit`, `0` errors |
+| `npm run lint` | **PASS** (`exit 0`) | `eslint .`, `0` errors/warnings |
+| `npm run test:unit` | **PASS (`39/39`)** (`exit 0`) | Mocked DB/storefront dependencies (`5` unit files) |
+| `npm run test:security` | **PASS (`19/19`)** (`exit 0`) | Static/unit security checks (no live DB) |
+| `npm run test:integration` (Run 1) | **PASS (`25/25`)** (`exit 0`) | Real local SQL Server `BoutiqueStudioDB_Test` (`boutique_app`), Razorpay SDK spied (`19.69s`) |
+| `npm run test:integration` (Run 2) | **PASS (`25/25`)** (`exit 0`) | Immediate back-to-back rerun on `BoutiqueStudioDB_Test` without manual DB cleanup (`23.02s`) |
+| Simultaneous `db-concurrency.test.ts` | **PASS (`3/3`, `3/3`)** (`exit 0`/`0`) | Two parallel Vitest jobs against `BoutiqueStudioDB_Test` (`4.02s` / `3.97s`) |
+| `npm run job:maintenance` | **PASS (`jobRunId: "27"`, `ok: true`)** (`exit 0`) | Real local SQL Server `BoutiqueStudioDB_Test` (`240ms`) |
+| `npm run build` | **PASS (`76/76` routes)** (`exit 0`) | `next build --webpack` (`Next.js 16.4.6`) |
+| `git diff --check` | **PASS** (`exit 0`) | Verified clean working-tree whitespace |
+| Live Razorpay HTTPS API / Multi-Node | **NOT EXECUTED** | `createRazorpayOrder`/`createRazorpayRefund` spied in tests; no live `api.razorpay.com` network calls |
 
 ---
 
-## 8. Regression Risks & Missing Operational Requirements
+## 8. Remaining Production Deployment Requirements & Operational Risks
 
-1. **Duplicate Refund Regression Risk (`REVIEW-001`):** Concurrent or timeout-affected `PATCH /api/admin/refunds` calls can double-refund or crash `500`.
-2. **Health Telemetry Blind Spot (`REVIEW-003`):** `/api/health` never surfaces `maintenanceJob` or `UNDER_REVIEW` reconciliation counts.
-3. **Unmigrated Databases (`REVIEW-007`):**
-   - Remote Render `https://boutique-nit4.onrender.com/api/health` currently returns `503 {"ok":false,"status":"degraded","database":"unavailable"}` because MonsterASP `db83994` has `0` tables (`npm run db:migrate` & `npm run db:seed` pending) and/or Render environment variables need alignment.
-   - Local `BoutiqueStudioDB` still needs `005` + `006` + `01_create_app_login.sql`.
-4. **Render Ephemeral Filesystem & Unwired External Providers:** `MEDIA_PROVIDER=LOCAL_DISK` loses uploads on Render redeploy unless a Render Persistent Disk or cloud adapter (`S3`/`CLOUDINARY`) is attached; `OTP_PROVIDER` / `EMAIL_PROVIDER` / `WHATSAPP_PROVIDER` remain `UNCONFIGURED` (`ALLOW_DEV_OTP_CONSOLE` is disabled in prod); external cron (`POST /api/internal/jobs/maintenance` with `CRON_JOB_SECRET`) must be scheduled every 2–5 minutes.
+*(Resolved code/review defects `REVIEW-001`–`REVIEW-007` and the Phase 2.2 working-tree/test-fixture blockers are excluded from active risks; only operational deployment prerequisites and remaining non-blocking test coverage boundaries appear below.)*
+
+1. **Unmigrated Target Databases (Deployment Prerequisite):**
+   - Remote MonsterASP `db83994` (`https://boutique-nit4.onrender.com/api/health` currently returns `503`) requires full schema/seed execution (`001`–`006` migrations + seeds; `01_create_app_login.sql` requires `sysadmin` and cannot run on shared MonsterASP SQL logins).
+   - Local development database `BoutiqueStudioDB` requires pending `005` + `006` migrations (`BoutiqueStudioDB_Test` already has `001`–`006`).
+2. **Render Ephemeral Filesystem & Unconfigured External Providers:**
+   - `MEDIA_PROVIDER=LOCAL_DISK` loses uploaded assets on Render restarts/redeploys unless paired with a Render Persistent Disk or cloud object storage adapter (`S3`/`CLOUDINARY`).
+   - `OTP_PROVIDER`, `EMAIL_PROVIDER`, and `WHATSAPP_PROVIDER` remain `UNCONFIGURED` (`ALLOW_DEV_OTP_CONSOLE` is disabled in production).
+   - Live Razorpay credentials (`RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`) must be configured cleanly in Render env vars prior to live online payment traffic.
+3. **External Maintenance Cron Scheduling:**
+   - Render deployments must schedule `POST /api/internal/jobs/maintenance` (`x-cron-secret: <CRON_JOB_SECRET>`) every 2–5 minutes so reservation expiry and reconciliation flags execute reliably.
 
 ---
 
-## 9. Pre-Merge Remediation Status (Resolved in Phase 2.1)
+## 9. Pre-Merge Status (`READY FOR FINAL MERGE REVIEW`)
 
-1. **`REVIEW-001` (`PATCH /api/admin/refunds`) — Resolved:** Atomic `SERIALIZABLE` `'PROCESSING'` lease claim, fail-closed Razorpay lookup error handling (`502` + `STUCK_REFUND`), `createRazorpayRefund` `try/catch`, `expectedClaimUpdatedAtUtc` stale-worker fence, and crash lease reclaim implemented and tested (`BoutiqueStudioDB_Test`).
-2. **`REVIEW-002` (`IMAGE_LICENSES.md`) — Resolved:** Root [`IMAGE_LICENSES.md`](file:///d:/GovindUncle/IMAGE_LICENSES.md) tracked in Git while keeping `docs/` untracked per user preference.
-3. **`REVIEW-003` (`GET /api/health`) — Resolved:** Fixed `JobName = 'RESERVATION_AND_PAYMENT_MAINTENANCE'` and `Status IN ('OPEN', 'UNDER_REVIEW')`.
-4. **`REVIEW-004` (`refund.failed` post-`REFUNDED`) — Resolved:** Recorded idempotent `OTHER` reconciliation + `OrderStatusHistory` entry preserving settled financials without auto-reversing or silent discard.
-5. **`REVIEW-005` (`APP_URL` SSR consistency) — Resolved:** Standardized remaining 15 storefront pages, `layout.tsx`, `robots.ts`, and `sitemap.ts` onto `getSafeAppUrl()` + `formatPageMetadataAlternates()`.
-6. **`REVIEW-006` (`006` rollback guards) — Resolved:** Added `:on error exit` + `THROW 50010`/`50011` non-empty table guards and accurate recovery comments.
-7. **`REVIEW-007` (Test DB isolation) — Resolved:** Added `env-loader.ts` enforcing `BoutiqueStudioDB_Test` + localhost and re-ran `25/25` integration tests and `job:maintenance`.
+1. **`REVIEW-001`–`REVIEW-007` Resolved (`697e0ae`):** Atomic refund retry lease, fail-closed lookup, `expectedClaimUpdatedAtUtc` fence, root `IMAGE_LICENSES.md`, `/api/health` query fix, contradictory `refund.failed` reconciliation, `getSafeAppUrl()` across SSR/SEO routes, `006` rollback guards, and `env-loader.ts` isolation.
+2. **Phase 2.2 & 2.3 Working-Tree & Cleanup Hardening Resolved:** Uncommitted drift in `commerce.repository.ts` restored to `697e0ae` (`git diff` shows `0` content changes vs `697e0ae`; Prettier `format:check` passes, `Number(recId)` intact) and `tests/integration/db-concurrency.test.ts` hardened for `UX_AvailabilitySlots_PoolSlot` concurrency retry, strict SQL `229` fallback/row verification, and verified immutable `StockMovements` retention (see [`PHASE_2_3_CLEANUP_REVIEW.md`](file:///d:/GovindUncle/audit/PHASE_2_3_CLEANUP_REVIEW.md)).
+3. **Remaining Step Before Merging Into `main`:** Review and commit the pending Phase 2.2 changes (`tests/integration/db-concurrency.test.ts` and `audit/*.md`) on `feature/backend-reliability-hardening`.
