@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Calendar, Scissors } from "lucide-react";
-import { getEnv } from "@/backend/config/env";
 import { getMessages, pickLocalized, resolveLocale } from "@/frontend/lib/i18n";
 import { formatInr, parseInrToPaise } from "@/shared/utils/money";
 import { serializeJsonLd } from "@/shared/utils/seo";
 import {
   formatPageMetadataAlternates,
+  getSafeAppUrl,
   getSafeBusinessSettings,
 } from "@/frontend/lib/storefront-data";
 import { getCachedServices } from "@/database/repositories/storefront.repository";
@@ -22,7 +22,7 @@ export async function generateMetadata({
   const locale = resolveLocale(rawLocale);
   return {
     title: locale === "hi" ? "कस्टम टेलरिंग एवं सिलाई सेवाएं" : "Custom Tailoring Services",
-    alternates: formatPageMetadataAlternates(getEnv().APP_URL, "/custom-tailoring", locale),
+    alternates: formatPageMetadataAlternates(getSafeAppUrl(), "/custom-tailoring", locale),
   };
 }
 

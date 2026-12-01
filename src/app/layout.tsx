@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import { Cormorant_Garamond, DM_Sans, Noto_Sans_Devanagari } from "next/font/google";
-import { getEnv } from "@/backend/config/env";
+import { getSafeAppUrl } from "@/frontend/lib/storefront-data";
 import "./globals.css";
 
 const cormorant = Cormorant_Garamond({
@@ -33,12 +33,8 @@ export const viewport: Viewport = {
 };
 
 export async function generateMetadata(): Promise<Metadata> {
-  let metadataBase: URL | undefined;
-  try {
-    metadataBase = new URL(getEnv().APP_URL);
-  } catch {
-    metadataBase = undefined;
-  }
+  const rawAppUrl = getSafeAppUrl();
+  const metadataBase = rawAppUrl ? new URL(rawAppUrl) : undefined;
   return {
     metadataBase,
     title: "Bespoke Couture & Custom Tailoring Studio · New Delhi",

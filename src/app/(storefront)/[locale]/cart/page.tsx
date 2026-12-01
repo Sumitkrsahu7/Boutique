@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 import { getCustomerSession } from "@/backend/auth/session";
-import { getEnv } from "@/backend/config/env";
 import { getMessages, pickLocalized, resolveLocale } from "@/frontend/lib/i18n";
 import {
   formatPageMetadataAlternates,
+  getSafeAppUrl,
   getSafeBusinessSettings,
 } from "@/frontend/lib/storefront-data";
 import { CartCheckoutClient } from "@/frontend/features/commerce/CartCheckoutClient";
@@ -19,7 +19,7 @@ export async function generateMetadata({
   const locale = resolveLocale(rawLocale);
   return {
     title: locale === "hi" ? "स्टूडियो पिकअप बैग" : "Studio Pickup Bag",
-    alternates: formatPageMetadataAlternates(getEnv().APP_URL, "/cart", locale),
+    alternates: formatPageMetadataAlternates(getSafeAppUrl(), "/cart", locale),
     robots: { index: false, follow: false },
   };
 }

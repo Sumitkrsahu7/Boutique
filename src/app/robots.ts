@@ -1,10 +1,10 @@
 import type { MetadataRoute } from "next";
-import { getEnv } from "@/backend/config/env";
+import { getSafeAppUrl } from "@/frontend/lib/storefront-data";
 
 export const dynamic = "force-dynamic";
 
 export default function robots(): MetadataRoute.Robots {
-  const baseUrl = getEnv().APP_URL.replace(/\/$/, "");
+  const baseUrl = getSafeAppUrl();
   return {
     rules: [
       {
@@ -24,6 +24,6 @@ export default function robots(): MetadataRoute.Robots {
         ],
       },
     ],
-    sitemap: `${baseUrl}/sitemap.xml`,
+    ...(baseUrl ? { sitemap: `${baseUrl}/sitemap.xml` } : {}),
   };
 }

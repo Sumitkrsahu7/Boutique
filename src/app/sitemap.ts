@@ -1,5 +1,5 @@
 import type { MetadataRoute } from "next";
-import { getEnv } from "@/backend/config/env";
+import { getSafeAppUrl } from "@/frontend/lib/storefront-data";
 import {
   getCachedCategories,
   listPublishedProducts,
@@ -26,7 +26,8 @@ const STATIC_PATHS = [
 ];
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const baseUrl = getEnv().APP_URL.replace(/\/$/, "");
+  const baseUrl = getSafeAppUrl();
+  if (!baseUrl) return [];
   const entries: MetadataRoute.Sitemap = [];
   const locales = ["en", "hi"] as const;
 

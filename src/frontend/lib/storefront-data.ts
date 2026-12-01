@@ -1,3 +1,4 @@
+import { getEnv } from "@/backend/config/env";
 import {
   getCachedBusinessSettings,
   getCachedCategories,
@@ -5,6 +6,22 @@ import {
   type PublicBusinessSettings,
 } from "@/database/repositories/storefront.repository";
 import type { Locale } from "@/frontend/lib/i18n";
+
+export function getSafeAppUrl(): string {
+  try {
+    return getEnv().APP_URL.replace(/\/$/, "");
+  } catch {
+    const raw = process.env.APP_URL?.trim() || process.env.RENDER_EXTERNAL_URL?.trim();
+    if (raw) {
+      try {
+        return new URL(raw).toString().replace(/\/$/, "");
+      } catch {
+        // Ignore malformed fallback URL
+      }
+    }
+    return process.env.NODE_ENV === "production" ? "" : "http://localhost:3000";
+  }
+}
 
 export const FALLBACK_SETTINGS: PublicBusinessSettings = {
   brandNameEn: "Atelier [Brand Name]",
@@ -77,7 +94,8 @@ export function formatPageMetadataAlternates(
   pathSuffix: string,
   locale: Locale = "en",
 ) {
-  const cleanBase = baseUrl.replace(/\/$/, "");
+  const cleanBase = baseUrl.trim().replace(/\/$/, "");
+  if (!cleanBase) return undefined;
   const suffix = pathSuffix.startsWith("/") ? pathSuffix : pathSuffix ? `/${pathSuffix}` : "";
   return {
     canonical: `${cleanBase}/${locale}${suffix}`,

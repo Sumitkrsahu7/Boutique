@@ -45,3 +45,7 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+# Local documentation & startup guides (keep locally on disk, do not push to GitHub)
+docs/
+LOCAL_STARTUP_GUIDE.md

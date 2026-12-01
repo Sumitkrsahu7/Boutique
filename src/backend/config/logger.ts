@@ -1,7 +1,22 @@
+import { getCorrelationContext } from "./request-context";
+
 /**
- * Structured server logger that strips sensitive keys before emitting output.
+ * Structured server logger that strips sensitive keys before emitting output
+ * and attaches AsyncLocalStorage correlation IDs + operational metrics.
  * Never log OTP codes, raw passwords, session tokens, or DB credentials.
  */
+
+const metricsRegistry = new Map<string, number>();
+
+export function incrementMetric(name: string, delta = 1): void {
+  metricsRegistry.set(name, (metricsRegistry.get(name) ?? 0) + delta);
+}
+
+export function getMetricsSnapshot(): Record<string, number> {
+  return Object.fromEntries(
+    Array.from(metricsRegistry.entries()).sort(([a], [b]) => a.localeCompare(b)),
+  );
+}
 
 const REDACTED_KEYS = new Set([
   "password",
@@ -39,26 +54,35 @@ function sanitizeMeta(value: unknown, depth = 0): unknown {
 
 export const logger = {
   info(event: string, meta?: Record<string, unknown>) {
+    const ctx = getCorrelationContext();
     console.info(
       JSON.stringify({
         level: "info",
         ts: new Date().toISOString(),
+        ...(ctx
+          ? { correlationId: ctx.correlationId, ...(ctx.route ? { route: ctx.route } : {}) }
+          : {}),
         event,
         ...(meta ? { meta: sanitizeMeta(meta) } : {}),
       }),
     );
   },
   warn(event: string, meta?: Record<string, unknown>) {
+    const ctx = getCorrelationContext();
     console.warn(
       JSON.stringify({
         level: "warn",
         ts: new Date().toISOString(),
+        ...(ctx
+          ? { correlationId: ctx.correlationId, ...(ctx.route ? { route: ctx.route } : {}) }
+          : {}),
         event,
         ...(meta ? { meta: sanitizeMeta(meta) } : {}),
       }),
     );
   },
   error(event: string, err?: unknown, meta?: Record<string, unknown>) {
+    const ctx = getCorrelationContext();
     const errObj =
       err instanceof Error
         ? { name: err.name, message: err.message }
@@ -69,6 +93,9 @@ export const logger = {
       JSON.stringify({
         level: "error",
         ts: new Date().toISOString(),
+        ...(ctx
+          ? { correlationId: ctx.correlationId, ...(ctx.route ? { route: ctx.route } : {}) }
+          : {}),
         event,
         ...(errObj ? { error: errObj } : {}),
         ...(meta ? { meta: sanitizeMeta(meta) } : {}),

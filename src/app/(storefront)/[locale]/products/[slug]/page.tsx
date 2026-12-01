@@ -2,11 +2,11 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ShieldCheck } from "lucide-react";
-import { getEnv } from "@/backend/config/env";
 import { serializeJsonLd } from "@/shared/utils/seo";
 import { getMessages, pickLocalized, resolveLocale } from "@/frontend/lib/i18n";
 import {
   formatPageMetadataAlternates,
+  getSafeAppUrl,
   getSafeBusinessSettings,
 } from "@/frontend/lib/storefront-data";
 import { getPublishedProductBySlug } from "@/database/repositories/storefront.repository";
@@ -41,7 +41,7 @@ export async function generateMetadata({
   return {
     title,
     description,
-    alternates: formatPageMetadataAlternates(getEnv().APP_URL, `/products/${slug}`, locale),
+    alternates: formatPageMetadataAlternates(getSafeAppUrl(), `/products/${slug}`, locale),
     openGraph: {
       title,
       description,
@@ -74,7 +74,7 @@ export default async function ProductDetailPage({
   const categoryTitle = pickLocalized(locale, product.categoryNameEn, product.categoryNameHi);
   const primaryImage = images[0]?.detailUrl ?? `/images/catalog/${product.slug}-detail.webp`;
   const totalAvail = variants.reduce((sum, v) => sum + v.availableQuantity, 0);
-  const baseUrl = getEnv().APP_URL.replace(/\/$/, "");
+  const baseUrl = getSafeAppUrl();
   const effectivePrices = variants
     .map((v) => Number(v.discountPrice ?? v.sellingPrice))
     .filter((n) => Number.isFinite(n) && n > 0);

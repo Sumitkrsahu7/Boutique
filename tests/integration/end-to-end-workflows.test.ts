@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import crypto from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { closeDbPool, getDbPool, sql } from "@/database/connection/pool";
@@ -29,6 +27,10 @@ import {
   getDesignRequestDetailScoped,
 } from "@/database/repositories/studio.repository";
 import {
+  assertIsolatedTestDatabase,
+  loadEnvLocalPreservingOverrides,
+} from "@/database/connection/env-loader";
+import {
   checkoutCartAtomic,
   generatePickupForReadyOrder,
   getCustomerOrderDetail,
@@ -36,12 +38,11 @@ import {
   verifyAndConfirmPickup,
 } from "@/database/repositories/commerce.repository";
 
-const envLocalPath = path.resolve(process.cwd(), ".env.local");
-if (fs.existsSync(envLocalPath) && typeof process.loadEnvFile === "function") {
-  process.loadEnvFile(envLocalPath);
-}
-
+loadEnvLocalPreservingOverrides();
 const hasDbPassword = Boolean(process.env.DB_PASSWORD);
+if (hasDbPassword) {
+  assertIsolatedTestDatabase();
+}
 
 describe.skipIf(!hasDbPassword)("End-to-End Workflows, IDOR Scoping & RBAC Matrix", () => {
   const runId = crypto.randomBytes(4).toString("hex");
@@ -585,14 +586,16 @@ describe.skipIf(!hasDbPassword)("End-to-End Workflows, IDOR Scoping & RBAC Matri
       expect(detail?.request.SpecialInstructions).not.toContain("?");
       expect(detail?.request.SpecialInstructions).not.toMatch(/à¤|à¥/);
     } finally {
-      await pool
-        .request()
-        .input("DesignRequestId", created.designRequestId)
-        .query(`DELETE FROM dbo.DesignRequestHistory WHERE DesignRequestId = @DesignRequestId`);
-      await pool
-        .request()
-        .input("DesignRequestId", created.designRequestId)
-        .query(`DELETE FROM dbo.DesignRequests WHERE DesignRequestId = @DesignRequestId`);
+      for (const stmt of [
+        "DELETE FROM dbo.DesignRequestHistory WHERE DesignRequestId = @DesignRequestId",
+        "DELETE FROM dbo.DesignRequests WHERE DesignRequestId = @DesignRequestId",
+      ]) {
+        try {
+          await pool.request().input("DesignRequestId", created.designRequestId).query(stmt);
+        } catch {
+          // Least-privilege runtime login denies DELETE on operational history/requests tables.
+        }
+      }
     }
   });
 
@@ -708,8 +711,9 @@ describe.skipIf(!hasDbPassword)("End-to-End Workflows, IDOR Scoping & RBAC Matri
       const freshMgrSession = await pool
         .request()
         .input("Uid", sql.BigInt, mgrId)
+        .input("TokHash", sql.VarChar(64), crypto.randomBytes(32).toString("hex"))
         .query<{ SessionId: string }>(
-          "INSERT INTO dbo.Sessions (UserId, TokenHash, SessionScope, MfaVerified, ExpiresAtUtc) OUTPUT INSERTED.SessionId VALUES (@Uid, REPLICATE('a', 64), 'ADMIN', 0, DATEADD(HOUR, 2, SYSUTCDATETIME()))",
+          "INSERT INTO dbo.Sessions (UserId, TokenHash, SessionScope, MfaVerified, ExpiresAtUtc) OUTPUT INSERTED.SessionId VALUES (@Uid, @TokHash, 'ADMIN', 0, DATEADD(HOUR, 2, SYSUTCDATETIME()))",
         );
       await expect(
         rotateOwnStaffPasswordAdmin({
@@ -774,7 +778,11 @@ describe.skipIf(!hasDbPassword)("End-to-End Workflows, IDOR Scoping & RBAC Matri
         "DELETE FROM dbo.Users WHERE UserId = @Uid",
       ]) {
         for (const uid of cleanupUids) {
-          await pool.request().input("Uid", sql.BigInt, uid).query(stmt);
+          try {
+            await pool.request().input("Uid", sql.BigInt, uid).query(stmt);
+          } catch {
+            // Least-privilege runtime login denies DELETE on governance/session tables.
+          }
         }
       }
     }
@@ -874,28 +882,32 @@ describe.skipIf(!hasDbPassword)("End-to-End Workflows, IDOR Scoping & RBAC Matri
       expect(cmsRow.recordset[0]?.TitleHi).toBe("अटेलियर की कहानी");
       expect(String(cmsRow.recordset[0]?.BodyJsonHi)).toContain("हस्तनिर्मित परिधान");
     } finally {
+      const safeClean = async (stmt: string, bind: (r: sql.Request) => sql.Request) => {
+        try {
+          await bind(pool.request()).query(stmt);
+        } catch {
+          // Least-privilege runtime login denies DELETE on operational tables.
+        }
+      };
       if (assignmentId > 0) {
-        await pool
-          .request()
-          .input("Id", sql.BigInt, assignmentId)
-          .query("DELETE FROM dbo.ProductionAssignments WHERE ProductionAssignmentId = @Id");
+        await safeClean(
+          "DELETE FROM dbo.ProductionAssignments WHERE ProductionAssignmentId = @Id",
+          (r) => r.input("Id", sql.BigInt, assignmentId),
+        );
       }
       if (commentId > 0) {
-        await pool
-          .request()
-          .input("Id", sql.BigInt, commentId)
-          .query("DELETE FROM dbo.DesignComments WHERE DesignCommentId = @Id");
+        await safeClean("DELETE FROM dbo.DesignComments WHERE DesignCommentId = @Id", (r) =>
+          r.input("Id", sql.BigInt, commentId),
+        );
       }
       if (historyId > 0) {
-        await pool
-          .request()
-          .input("Id", sql.BigInt, historyId)
-          .query("DELETE FROM dbo.DesignRequestHistory WHERE HistoryId = @Id");
+        await safeClean("DELETE FROM dbo.DesignRequestHistory WHERE HistoryId = @Id", (r) =>
+          r.input("Id", sql.BigInt, historyId),
+        );
       }
-      await pool
-        .request()
-        .input("Key", sql.VarChar(80), cmsKey)
-        .query("DELETE FROM dbo.ContentPages WHERE PageKey = @Key");
+      await safeClean("DELETE FROM dbo.ContentPages WHERE PageKey = @Key", (r) =>
+        r.input("Key", sql.VarChar(80), cmsKey),
+      );
     }
   });
 });

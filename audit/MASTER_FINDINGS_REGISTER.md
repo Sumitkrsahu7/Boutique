@@ -366,3 +366,49 @@ All **47** files matching `src/app/api/**/route.ts` were inspected:
 | `AUD-050` | **Partially Fixed** | Razorpay webhook customer PII redacted in `PayloadJson`; scheduled retention purge remains operational policy |
 | `AUD-051` | **Fixed** | `PUBLIC_MEDIA_CDN_URL` CSP wired cleanly in `proxy.ts` and `next.config.ts` |
 | `AUD-052` – `AUD-055` | **Informational / Verified** | Baseline controls preserved and extended |
+
+---
+
+## 10. Phase 2 Findings & Verified Remediations (`P2-001` – `P2-012`, `2026-11-30`)
+
+*Verified against isolated SQL Server `BoutiqueStudioDB_Test` (`001`–`006`), `34/34` unit specs, `19/19` security specs, `19/19` integration specs, `job:maintenance`, `typecheck`, `lint`, `format:check`, and `next build`. See [`BACKEND_RELIABILITY_AUDIT.md`](file:///d:/GovindUncle/audit/BACKEND_RELIABILITY_AUDIT.md) and [`PHASE_2_REMEDIATION_REPORT.md`](file:///d:/GovindUncle/audit/PHASE_2_REMEDIATION_REPORT.md).*
+
+| ID | Category | Finding Description | Resolution Applied | Verification Status |
+|---|---|---|---|---|
+| `P2-001` | Concurrency / Deadlock | `checkoutCartAtomic` acquired `SERIALIZABLE` shared/range locks on `Payments` and `InventoryVariants` before `INSERT`/`sp_ReserveInventoryForOrder`, causing `S -> X` deadlocks under 20-way concurrent burst load | Added `WITH (READCOMMITTED)` on pre-insert lookups and upfront ascending `(UPDLOCK, HOLDLOCK)` pre-locking on `InventoryVariants` in `commerce.repository.ts` | **Fixed & Verified** (20-way burst `10` ok / `10` `INSUFFICIENT_STOCK`) |
+| `P2-002` | Database / Lock Order | `sp_ReserveInventoryForOrder` locked `MaterialReservations` before `InventoryVariants`, inverting release/expiry lock order | Standardized canonical hierarchy (`Orders -> Coupons -> InventoryVariants ASC -> MaterialReservations ASC`) across all stored procedures in migration `006` | **Fixed & Verified** |
+| `P2-003` | Inventory / Expiry | Concurrent lazy expiry calls lacked mutex serialization and could expire reservations during an active Razorpay checkout | Added `sp_getapplock` (`@SkipIfLocked`), `@ProcessedCount OUTPUT`, and 5-min grace window for active `GatewayOrderId` and `PENDING` payments | **Fixed & Verified** |
+| `P2-004` | Payments / Multi-Tab | Simultaneous browser tabs creating payments could void Tab A's open Razorpay order or fire duplicate `orders.create` calls | Added `'PENDING'` <45s creation mutex (`409` + `Retry-After: 2`) and <25m open-intent `GatewayOrderId` reuse + `UX_PaymentTx_OneOrderPerPayment` | **Fixed & Verified** |
+| `P2-005` | Payments / Anomalies | Late captures after expiry/cancellation or excess captures risked silent loss of proof or `CK_Ord_PaidMax` failures | Unified `captureVerifiedGatewayPaymentTx`: records gateway proof + auto `PENDING_APPROVAL` refund + `PaymentReconciliations` row without exceeding `TotalAmount` | **Fixed & Verified** |
+| `P2-006` | Webhooks / Durability | Failed webhooks lacked retry tracking (`AttemptCount`/`LastError`), and out-of-order `FAILED -> CAPTURED` capture needed explicit recovery | Added `PaymentWebhookEvents` columns/index in `006`; allow retrying `FAILED` webhooks while deduping `PROCESSED`; allow `FAILED -> CAPTURED` on payable orders | **Fixed & Verified** |
+| `P2-007` | Refunds / Timeouts | Ambiguous Razorpay refund timeouts (`5xx`/`ETIMEDOUT`) vs 4xx rejections were treated identically without gateway sync | Added `withGatewayTimeout` (`12s`), `classifyGatewayError`, `STUCK_REFUND` reconciliations, and `PATCH /api/admin/refunds` `SYNC_GATEWAY`/`RETRY_GATEWAY` | **Fixed & Verified** |
+| `P2-008` | Inventory / Pickup | `verifyAndConfirmPickup` looped over `MaterialReservations` manually instead of an idempotent DB procedure | Added `dbo.sp_ConsumeInventoryForOrder` (`006`) and replaced manual loop in `commerce.repository.ts` | **Fixed & Verified** |
+| `P2-009` | Refunds / Lock Order | `finalizeRefundSettlementTx` could double-decrement `Coupons.UsedCount` on late refund of already-`CANCELLED` orders; `updateOrderStatusAdmin` updated `Coupons` after releasing stock | Guarded coupon decrement (`OrderStatus NOT IN ('CANCELLED','REFUNDED')`) and ordered `Coupons` update before `sp_ReleaseInventoryForOrder` | **Fixed & Verified** |
+| `P2-010` | Transactions / Errors | `mapSqlError` in `tx.ts` did not inspect `originalError?.number`, mapping exhausted Tedious `1205` deadlocks to `DB_ERROR` instead of `DB_BUSY` | Unwrapped both `err.number` and `err.originalError?.number`; mapped `1205`/`1222` to `DB_BUSY` (`503`) | **Fixed & Verified** (`tx.ts` unit + real `1205` integration tests) |
+| `P2-011` | Scheduling / Jobs | No dedicated non-request maintenance endpoint or durable job run history table | Added `dbo.ScheduledJobRuns`, `POST /api/internal/jobs/maintenance` (`CRON_JOB_SECRET`), `npm run job:maintenance`, and `/api/health` telemetry | **Fixed & Verified** |
+| `P2-012` | Observability | Logs lacked cross-request correlation IDs and operational metric counters | Added `AsyncLocalStorage` `request-context.ts`, `x-correlation-id` propagation in `proxy.ts`/API routes, and `incrementMetric`/`getMetricsSnapshot` | **Fixed & Verified** |
+
+---
+
+## 11. Phase 2.1 Pre-Merge Review Remediations (`REVIEW-001` – `REVIEW-007`, `2026-11-30`)
+
+*Verified after final edits on `feature/backend-reliability-hardening` against `BoutiqueStudioDB_Test` (`25/25` SQL integration specs), `39/39` unit specs, `19/19` security specs, `job:maintenance`, `format:check`, `typecheck`, `lint`, and `next build --webpack`. See [`PHASE_2_1_REMEDIATION_REPORT.md`](file:///d:/GovindUncle/audit/PHASE_2_1_REMEDIATION_REPORT.md) and [`PHASE_2_FINAL_MERGE_REVIEW.md`](file:///d:/GovindUncle/audit/PHASE_2_FINAL_MERGE_REVIEW.md).*
+
+| ID | Category | Finding Description | Resolution Applied | Verification Status |
+|---|---|---|---|---|
+| `REVIEW-001` | Refunds / Concurrency | `PATCH /api/admin/refunds` lacked a leased `PROCESSING` lock, swallowed lookup errors, and lacked `try/catch` around `createRazorpayRefund` | Extracted `executeRefundReconciliationWorkflow` with `SERIALIZABLE` leased `'PROCESSING'` claim, fail-closed lookup handling (`502` + `STUCK_REFUND`), `try/catch` (`504`/`429`/`400`), `expectedClaimUpdatedAtUtc` fence, and crash lease reclaim | **Fixed & Verified** (SQL integration + spied Razorpay) |
+| `REVIEW-002` | Git / Attribution | Untracking `docs/` in `4c0030b` removed `docs/IMAGE_LICENSES.md` from `main` | Added tracked root [`IMAGE_LICENSES.md`](file:///d:/GovindUncle/IMAGE_LICENSES.md) preserving all 34 WebP license records while keeping `docs/` untracked | **Fixed & Verified** |
+| `REVIEW-003` | Health / Telemetry | `GET /api/health` queried wrong `JobName` (`'RESERVATION_MAINTENANCE'`) and status (`'IN_PROGRESS'`) | Fixed SQL to `JobName = 'RESERVATION_AND_PAYMENT_MAINTENANCE'` and `Status IN ('OPEN', 'UNDER_REVIEW')` | **Fixed & Verified** (unit + SQL integration) |
+| `REVIEW-004` | Refunds / Webhooks | Contradictory `refund.failed` arriving after `REFUNDED` settlement was silently treated as `alreadyFinalized` | Added contradictory failure detection in `finalizeRefundSettlementTx` & `webhooks/razorpay` creating idempotent `PaymentReconciliations` (`OTHER`) + `OrderStatusHistory` alerts while preserving settled financials | **Fixed & Verified** (HTTP webhook SQL integration) |
+| `REVIEW-005` | SSR / SEO | Remaining 15 `[locale]/**/page.tsx` routes, `layout.tsx`, `robots.ts`, and `sitemap.ts` called `getEnv().APP_URL` directly | Standardized all remaining storefront pages, `layout.tsx`, `robots.ts`, and `sitemap.ts` onto `getSafeAppUrl()` + `formatPageMetadataAlternates()` | **Fixed & Verified** (unit + `next build`) |
+| `REVIEW-006` | Database / Rollback | `006_rollback_backend_reliability_hardening.sql` dropped new tables unconditionally despite header comment | Added `:on error exit` and `THROW 50010`/`50011` non-empty table guards plus accurate manual recovery notes | **Verified by Inspection** (not executed) |
+| `REVIEW-007` | Testing / Env Isolation | Integration suites & `run-jobs.ts` allowed `.env.local` (`db83994`) to overwrite `DB_*` test overrides; `end-to-end-workflows.test.ts` reused static session `TokenHash` | Added `env-loader.ts` (`loadEnvLocalPreservingOverrides`, `assertIsolatedTestDatabase` restricting runs to local `BoutiqueStudioDB_Test`), wired into tests/`run-jobs.ts`, and randomized test `TokenHash` | **Fixed & Verified** (`25/25` SQL integration + unit) |
+
+---
+
+## 12. Phase 2.2 Working-Tree Repair & Integration Repeatability (`2026-12-01`)
+
+*See [`PHASE_2_2_FINAL_VERIFICATION.md`](file:///d:/GovindUncle/audit/PHASE_2_2_FINAL_VERIFICATION.md) for complete exit codes and isolation evidence.*
+
+- Restored uncommitted IDE formatting & `Number(recId)`/`Number(rawRecId)` regression in `src/database/repositories/commerce.repository.ts` back to committed `697e0ae` (verified Prettier clean and returning numeric `reconciliationId`s).
+- Replaced hardcoded `'2099-12-15'` fixture in `tests/integration/db-concurrency.test.ts` with `allocateUniqueFutureSlotDate()`, tracked dependent `AppointmentId`s before `AvailabilitySlotId`s in `afterAll`, replaced empty `catch {}` with explicit SQL `229` reporting + least-privilege `UPDATE` neutralization while throwing loudly on any non-`229` error, and verified two consecutive `BoutiqueStudioDB_Test` integration runs (`25/25` twice, `exit 0`) without manual DB cleanup between runs.

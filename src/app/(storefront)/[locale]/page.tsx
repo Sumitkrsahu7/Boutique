@@ -11,13 +11,13 @@ import {
   Mail,
   Instagram,
 } from "lucide-react";
-import { getEnv } from "@/backend/config/env";
 import { getMessages, pickLocalized, resolveLocale } from "@/frontend/lib/i18n";
 import { formatInr, parseInrToPaise } from "@/shared/utils/money";
 import { serializeJsonLd } from "@/shared/utils/seo";
 import {
   buildLocalBusinessJsonLd,
   formatPageMetadataAlternates,
+  getSafeAppUrl,
   getSafeBusinessSettings,
   getSafeCategories,
 } from "@/frontend/lib/storefront-data";
@@ -39,7 +39,7 @@ export async function generateMetadata({
   const { locale: rawLocale } = await params;
   const locale = resolveLocale(rawLocale);
   return {
-    alternates: formatPageMetadataAlternates(getEnv().APP_URL, "", locale),
+    alternates: formatPageMetadataAlternates(getSafeAppUrl(), "", locale),
   };
 }
 
@@ -69,7 +69,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
     getCachedApprovedReviews(6).catch(() => []),
   ]);
 
-  const jsonLd = buildLocalBusinessJsonLd(settings, locale, getEnv().APP_URL);
+  const jsonLd = buildLocalBusinessJsonLd(settings, locale, getSafeAppUrl());
   const garmentCategories = categories.filter((c) => c.categoryType === "GARMENT").slice(0, 9);
   const fabricCategory = categories.find((c) => c.categoryType === "FABRIC");
 

@@ -43,6 +43,7 @@ const EnvSchema = z.object({
   VIDEO_PROVIDER: z.enum(["MANUAL_LINK", "DAILY"]).default("MANUAL_LINK"),
   TRUSTED_PROXY_HEADERS: z.enum(["true", "false"]).default("false"),
   TRUSTED_PROXY_IPS: z.string().default("127.0.0.1,::1"),
+  CRON_JOB_SECRET: z.string().default(""),
 });
 
 export type AppEnv = Omit<z.infer<typeof EnvSchema>, "REQUIRE_PRIVILEGED_MFA"> & {

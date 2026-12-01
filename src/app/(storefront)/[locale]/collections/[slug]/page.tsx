@@ -1,8 +1,11 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { getEnv } from "@/backend/config/env";
 import { pickLocalized, resolveLocale } from "@/frontend/lib/i18n";
-import { formatPageMetadataAlternates, getSafeCategories } from "@/frontend/lib/storefront-data";
+import {
+  formatPageMetadataAlternates,
+  getSafeAppUrl,
+  getSafeCategories,
+} from "@/frontend/lib/storefront-data";
 import {
   listPublishedProducts,
   type ProductCardItem,
@@ -25,7 +28,7 @@ export async function generateMetadata({
   return {
     title: pickLocalized(locale, cat.nameEn, cat.nameHi),
     description: pickLocalized(locale, cat.descriptionEn, cat.descriptionHi) || undefined,
-    alternates: formatPageMetadataAlternates(getEnv().APP_URL, `/collections/${slug}`, locale),
+    alternates: formatPageMetadataAlternates(getSafeAppUrl(), `/collections/${slug}`, locale),
   };
 }
 
