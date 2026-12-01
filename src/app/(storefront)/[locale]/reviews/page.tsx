@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { getMessages, resolveLocale } from "@/frontend/lib/i18n";
 import { formatPageMetadataAlternates, getSafeAppUrl } from "@/frontend/lib/storefront-data";
-import { listApprovedReviews } from "@/database/repositories/storefront.repository";
+import { getCachedApprovedReviews } from "@/database/repositories/storefront.repository";
 import { ReviewSubmitClient } from "@/frontend/features/catalog/ReviewSubmitClient";
 
 export const dynamic = "force-dynamic";
@@ -23,7 +23,7 @@ export default async function ReviewsPage({ params }: { params: Promise<{ locale
   const { locale: rawLocale } = await params;
   const locale = resolveLocale(rawLocale);
   const m = getMessages(locale);
-  const reviews = await listApprovedReviews(20).catch(() => []);
+  const reviews = await getCachedApprovedReviews(20).catch(() => []);
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
@@ -37,7 +37,7 @@ export default async function ReviewsPage({ params }: { params: Promise<{ locale
       <div className="mt-10 grid gap-10 lg:grid-cols-12">
         <div className="space-y-4 lg:col-span-7">
           {reviews.length === 0 ? (
-            <p className="border border-[#B89A62]/30 bg-white p-6 text-sm text-[#292525]/75">
+            <p className="border border-[#B89A62]/30 bg-white p-6 text-sm text-[#292525]/80">
               {locale === "hi"
                 ? "अभी कोई प्रकाशित समीक्षा उपलब्ध नहीं है।"
                 : "No published reviews yet. Verified clients can submit feedback using the form."}
@@ -45,10 +45,17 @@ export default async function ReviewsPage({ params }: { params: Promise<{ locale
           ) : (
             reviews.map((r) => (
               <article key={r.ReviewId} className="border border-[#B89A62]/30 bg-white p-6">
-                <p className="text-sm text-[#7A5C28]">{"★".repeat(r.Rating)}</p>
+                <p
+                  aria-label={
+                    locale === "hi" ? `5 में से ${r.Rating} स्टार` : `${r.Rating} out of 5 stars`
+                  }
+                  className="text-sm text-[#7A5C28]"
+                >
+                  <span aria-hidden="true">{"★".repeat(r.Rating)}</span>
+                </p>
                 <h2 className="mt-2 font-serif text-xl font-medium text-[#292525]">{r.Title}</h2>
-                <p className="mt-2 text-sm text-[#292525]/80">{r.Body}</p>
-                <p className="mt-3 text-xs text-[#292525]/60">
+                <p className="mt-2 text-sm text-[#292525]/85">{r.Body}</p>
+                <p className="mt-3 text-xs text-[#575050]">
                   — {r.CustomerName}
                   {r.VerifiedPurchase
                     ? locale === "hi"

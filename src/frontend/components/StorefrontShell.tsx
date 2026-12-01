@@ -42,7 +42,7 @@ export function StorefrontShell({ locale, settings, categories, children }: Stor
         nav={m.nav}
       />
 
-      <main id="main-content" className="flex-1">
+      <main id="main-content" tabIndex={-1} className="flex-1 focus:outline-none">
         {children}
       </main>
 
@@ -55,18 +55,28 @@ export function StorefrontShell({ locale, settings, categories, children }: Stor
                 {pickLocalized(locale, settings.taglineEn, settings.taglineHi)}
               </p>
             </div>
-            <div className="space-y-2 text-sm text-[#FAF7F0]/80">
+            <div className="space-y-2 text-sm text-[#FAF7F0]/85">
               <p className="flex items-start gap-2">
                 <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#B89A62]" />
                 <span>{address}</span>
               </p>
               <p className="flex items-center gap-2">
                 <Phone className="h-4 w-4 shrink-0 text-[#B89A62]" />
-                <span>{settings.phone}</span>
+                <a
+                  href={`tel:${settings.phone.replace(/[^\d+]/g, "")}`}
+                  className="underline-offset-4 hover:text-[#FAF7F0] hover:underline"
+                >
+                  {settings.phone}
+                </a>
               </p>
               <p className="flex items-center gap-2">
                 <Mail className="h-4 w-4 shrink-0 text-[#B89A62]" />
-                <span>{settings.supportEmail}</span>
+                <a
+                  href={`mailto:${settings.supportEmail}`}
+                  className="underline-offset-4 hover:text-[#FAF7F0] hover:underline"
+                >
+                  {settings.supportEmail}
+                </a>
               </p>
               <p className="flex items-center gap-2">
                 <Clock className="h-4 w-4 shrink-0 text-[#B89A62]" />

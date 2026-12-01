@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Calendar, Scissors } from "lucide-react";
 import { getMessages, pickLocalized, resolveLocale } from "@/frontend/lib/i18n";
+import { formatServiceGroup } from "@/frontend/lib/labels";
 import { formatInr, parseInrToPaise } from "@/shared/utils/money";
 import { formatPageMetadataAlternates, getSafeAppUrl } from "@/frontend/lib/storefront-data";
 import { getCachedServices } from "@/database/repositories/storefront.repository";
@@ -17,6 +18,10 @@ export async function generateMetadata({
   const locale = resolveLocale(rawLocale);
   return {
     title: locale === "hi" ? "अल्टरेशन एवं परिधान मरम्मत" : "Alterations & Garment Repairs",
+    description:
+      locale === "hi"
+        ? "ब्राइडल री-फिटिंग, सिल्हूट सुधार और ज़रदोज़ी मरम्मत सेवाएं।"
+        : "Bridal refitting, silhouette alterations, and delicate zardozi embroidery restoration at our New Delhi boutique.",
     alternates: formatPageMetadataAlternates(getSafeAppUrl(), "/alterations-repairs", locale),
   };
 }
@@ -56,8 +61,8 @@ export default async function AlterationsRepairsPage({
           >
             <div>
               <span className="text-xs font-medium tracking-wider text-[#7A5C28] uppercase">
-                {svc.serviceGroup} · {svc.estimatedDaysMin}–{svc.estimatedDaysMax}{" "}
-                {locale === "hi" ? "कार्य दिवस" : "business days"}
+                {formatServiceGroup(svc.serviceGroup, locale)} · {svc.estimatedDaysMin}–
+                {svc.estimatedDaysMax} {locale === "hi" ? "कार्य दिवस" : "business days"}
               </span>
               <h2 className="mt-2 font-serif text-2xl font-medium text-[#292525]">
                 {pickLocalized(locale, svc.nameEn, svc.nameHi)}

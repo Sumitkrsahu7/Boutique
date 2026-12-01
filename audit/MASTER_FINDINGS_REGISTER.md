@@ -1,9 +1,11 @@
 # Master Findings Register & Remediation Roadmap (`audit/MASTER_FINDINGS_REGISTER.md`)
 
-**Audit Date:** 2026-11-30  
+**Initial Audit Date:** 2026-11-30  
+**Latest Phase Update:** 2026-12-01 — Phase 3 / Phase 3.1 / Phase 3.2 (`feature/phase-3-ui-auth-demo`)  
 **Target:** `boutique-studio-platform` (`d:\GovindUncle`)  
-**Total Register Entries:** `55` (`4` Critical, `16` High, `21` Medium, `10` Low, `4` Informational)  
-**Remediation Updated:** 2026-11-30 (see Section 9 & `audit/REMEDIATION_REPORT.md` for post-remediation statuses)
+**Phase 1 Baseline Entries:** `55` (`4` Critical, `16` High, `21` Medium, `10` Low, `4` Informational)  
+**Later Phase Additions:** Phase 2 (`P2-001`–`P2-012`), Phase 2.1 (`REVIEW-001`–`REVIEW-007`), Phase 2.2 repair notes, Phase 3 (`P3-SF-01`–`12`, `P3-ADM-01`–`06`, `P3-A11Y-01`–`05`, `P3-AUTH-01`–`04`, `P3-OAUTH-01`–`03`, `P3-DEMO-01`), and Phase 3.1 (`P3.1-CART-01` through `P3.1-VER-01`)  
+**Current Merge Verdict:** `APPROVED TO MERGE WITH NON-BLOCKING ISSUES` (see Section 14, [`PHASE_3_1_MERGE_READINESS.md`](file:///d:/GovindUncle/audit/PHASE_3_1_MERGE_READINESS.md), and `PHASE_3_2_GIT_FINALIZATION_AND_MERGE_REPORT.md`)
 
 ---
 
@@ -412,3 +414,43 @@ All **47** files matching `src/app/api/**/route.ts` were inspected:
 
 - Restored uncommitted IDE formatting & `Number(recId)`/`Number(rawRecId)` regression in `src/database/repositories/commerce.repository.ts` back to committed `697e0ae` (verified Prettier clean and returning numeric `reconciliationId`s).
 - Replaced hardcoded `'2099-12-15'` fixture in `tests/integration/db-concurrency.test.ts` with `allocateUniqueFutureSlotDate()`, tracked dependent `AppointmentId`s before `AvailabilitySlotId`s in `afterAll`, replaced empty `catch {}` with explicit SQL `229` reporting + least-privilege `UPDATE` neutralization while throwing loudly on any non-`229` error, and verified two consecutive `BoutiqueStudioDB_Test` integration runs (`25/25` twice, `exit 0`) without manual DB cleanup between runs.
+
+---
+
+## 13. Phase 3 Storefront, Admin, Accessibility, Auth, OAuth & Demo Tooling (`2026-12-01`)
+
+*Implemented on `feature/phase-3-ui-auth-demo` (starting from `a3106f6` / `db32d1f`). Verified via `format:check`, `typecheck`, `lint`, `test:unit` (`48/48`), `test:security` (`19/19`), `test:integration` (`28/28` on isolated `BoutiqueStudioDB_Test`), `npm run build` (`83` routes), and live `next start` SSR/API probes. See [`PHASE_3_IMPLEMENTATION_REPORT.md`](file:///d:/GovindUncle/audit/PHASE_3_IMPLEMENTATION_REPORT.md), [`PHASE_3_DATABASE_MIGRATION_REVIEW.md`](file:///d:/GovindUncle/audit/PHASE_3_DATABASE_MIGRATION_REVIEW.md), [`PHASE_3_AUTHENTICATION_TEST_REPORT.md`](file:///d:/GovindUncle/audit/PHASE_3_AUTHENTICATION_TEST_REPORT.md), [`PHASE_3_UI_ACCESSIBILITY_TEST_REPORT.md`](file:///d:/GovindUncle/audit/PHASE_3_UI_ACCESSIBILITY_TEST_REPORT.md), and [`PHASE_3_DEMO_DATA_SAFETY_REVIEW.md`](file:///d:/GovindUncle/audit/PHASE_3_DEMO_DATA_SAFETY_REVIEW.md).*
+
+| ID Range / Area | Status | Summary | Verification Evidence |
+|---|---|---|---|
+| `P3-SF-01` – `P3-SF-12` (Storefront UX) | **Fixed** | Fixed `oi.ProductId` review query bug via `ProductVariants` join; wired PDP reviews, gallery zoom lightbox, size guide, Add-to-Bag error retry, catalog price/custom/stock filters, cart `+/-` qty stepper, checkout measurement selector, inline retry payment, design studio `min` date + draft persistence, account tab skeletons/retries, measurement revision edit form, post-submit attachment upload, localized Hindi enums, and localized 404. | `typecheck`, `lint`, `build`, `phase3-auth-oauth-demo.test.ts`, live SSR `200`/`404` |
+| `P3-ADM-01` – `P3-ADM-06` (Admin Portal) | **Fixed** | Fixed null `FilteredRevenue` crash for `DESIGNER`/`TAILOR` roles & aligned KPI keys to `vw_AdminDashboardSummary`; built Reconciliation & Stuck Refund (`SYNC_GATEWAY`/`RETRY_GATEWAY`/`PUT`) + Sandbox banner UI; added `ADD_VARIANT` UI; wired MFA rotation re-auth fields; added `<ConfirmDialog>` for destructive actions; removed duplicate mobile nav. | `typecheck`, `lint`, `build`, `phase3-workflows.test.ts` (SQL integration) |
+| `P3-A11Y-01` – `P3-A11Y-05` (WCAG 2.2 AA) | **Verified (`0` Axe Violations)** | Accessible theme tokens, focus traps, roving `tablist`/`tabpanel` navigation, and form associations verified via live headless Chromium `@axe-core/playwright` (`test:a11y` `4/4` after Phase 3.1 `CatalogCmsSection.tsx` label fix). | `test:a11y` (`4/4`, `0` violations across storefront, account, SUPER_ADMIN, DESIGNER) |
+| `P3-AUTH-01` – `P3-AUTH-04` (OTP & Lockout) | **Fixed & Verified** | Eliminated double-OTP prompt via single-use HMAC `onboardingToken` (`COMPLETE_ONBOARDING`); added `STAFF` email conflict protection; preserved unverified `extraEmail` in `CustomerProfiles.Notes`; ordered `LockedUntilUtc` check before password mismatch/attempt increment; added session rotation on MFA enrollment. | `phase3-auth-oauth-demo.test.ts`, `phase3-workflows.test.ts` (`3/3`), `storefront.spec.ts` |
+| `P3-OAUTH-01` – `P3-OAUTH-03` (Google & Facebook) | **Hardened (`007` Approved, Pending Execution)** | Added Google OIDC (PKCE, nonce, RS256 JWKS w/ key-rotation cache-bust) + Facebook OAuth (`appsecret_proof`, missing-email flow) + `/account` link/unlink + `LINK`-mode session check + `complete` replay protection (`requireNewUser: true`) + migration/rollback `007` (**not executed**). | `phase3-auth-oauth-demo.test.ts`, `phase3-1-oauth-route-guards.test.ts` (`2/2`), `PHASE_3_1_MIGRATION_007_FINAL_REVIEW.md` |
+| `P3-DEMO-01` (Demo Data CLI) | **Fixed (`--dry-run` Verified, Not Executed)** | Corrected `AvailabilitySlots`, `MeasurementConfirmations`, `MeasurementHistory`, `Quotations`, `QuotationItems`, and `Coupons` DDL mappings in `demo-seed.ts`; added Zod `DemoManifestSchema`, atomic `.tmp` writes, orphan pre-check, and complete reverse-FK cleanup while keeping `008` omitted. | `phase3-auth-oauth-demo.test.ts` (`validateDemoSafetyGate`, `parseDemoManifest`, `--dry-run`) |
+
+---
+
+## 14. Phase 3.1 Independent QA, Browser E2E, Axe-Core & Hardening (`2026-12-01`)
+
+*See [`PHASE_3_1_INDEPENDENT_QA_REPORT.md`](file:///d:/GovindUncle/audit/PHASE_3_1_INDEPENDENT_QA_REPORT.md), [`PHASE_3_1_PLAYWRIGHT_E2E_REPORT.md`](file:///d:/GovindUncle/audit/PHASE_3_1_PLAYWRIGHT_E2E_REPORT.md), and [`PHASE_3_1_MERGE_READINESS.md`](file:///d:/GovindUncle/audit/PHASE_3_1_MERGE_READINESS.md). Verdict: **APPROVED TO MERGE WITH NON-BLOCKING ISSUES**.*
+
+| ID | Category | Finding Description | Resolution Applied | Verification Status |
+|---|---|---|---|---|
+| `P3.1-CART-01` | Storefront / Zod / SQL | `mssql` `BIGINT` values (`ProductVariantId`, `ProductId`, `ProductImageId`) arrived as strings in `storefront.repository.ts`, causing `Add to Pickup Bag` to fail `CartItemUpsertSchema` with `400`. | Coerced `BIGINT` IDs to `Number(...)` in `storefront.repository.ts`, `/api/v1/cart/route.ts`, `ProductPurchaseBox.tsx`, and `CartCheckoutClient.tsx`. | **Fixed & Verified** (`storefront.spec.ts` checkout E2E) |
+| `P3.1-ADMIN-01` | Admin / SQL Performance | `GET /api/admin/products` ran 3 correlated subqueries per row with wide `NVARCHAR(MAX)` columns before sorting `Products`, hitting `15000ms` SQL `ETIMEOUT`. | Rewrote using `;WITH TopProducts` CTE + `OUTER APPLY` (`143ms`). | **Fixed & Verified** (`admin.spec.ts` `MANAGER` Catalog E2E) |
+| `P3.1-DEMO-01` | Demo CLI / SQL Schema | `demo-seed.ts` used wrong table `AppointmentSlots`, nonexistent columns, missing `NOT NULL` columns, unvalidated JSON manifest parsing, and incomplete FK cleanup. | Aligned all queries to `001_initial_schema.sql`, added Zod `DemoManifestSchema` + atomic `.tmp` write + complete reverse-FK cleanup. | **Fixed & Verified** (`phase3-auth-oauth-demo.test.ts`, CLI `--dry-run`) |
+| `P3.1-AUTH-01` | OAuth / OIDC | `verifyGoogleIdToken` lacked cache-bust JWKS refresh upon encountering an uncached key `kid`. | Added one-shot `loadJwks(true)` retry when `kid` is absent from cache. | **Fixed & Verified** (`phase3-auth-oauth-demo.test.ts`) |
+| `P3.1-AUTH-02` | OAuth / Replay | `POST /api/v1/auth/oauth/complete` omitted `requireNewUser: true`, allowing completion token replay. | Added `requireNewUser: true` returning `409 ONBOARDING_ALREADY_COMPLETED`. | **Fixed & Verified** (`phase3-1-oauth-route-guards.test.ts`) |
+| `P3.1-AUTH-03` | OAuth / CSRF Binding | `LINK` callbacks lacked runtime verification comparing active browser customer session against `tx.linkUserId`. | Added `getCustomerSession()?.userId === tx.linkUserId` check in Google & Facebook callbacks. | **Fixed & Verified** (`phase3-1-oauth-route-guards.test.ts`) |
+| `P3.1-UI-01` | Storefront / React State | `DesignStudioClient.tsx` persisted initial empty defaults to `sessionStorage` synchronously before the `setTimeout(..., 0)` draft restore fired. | Added `draftRestoredRef` guard before `sessionStorage.setItem`. | **Fixed & Verified** (`storefront.spec.ts`) |
+| `P3.1-UI-02` | Account / React State | `CustomerAccountClient.tsx` cleared mutation success banners during immediate post-mutation `inspect*` reloads and cleared file input before upload completion. | Added `preserveBanner` flag to `inspect*` reloaders and `.finally(() => input.value = "")`. | **Fixed & Verified** (`storefront.spec.ts` upload & edit E2E) |
+| `P3.1-A11Y-01` | Admin / WCAG 2.2 AA | `axe-core` flagged unlabeled coupon percentage `<input>` in `CatalogCmsSection.tsx` (`label` critical rule). | Added `aria-label` attributes on coupon & service price inputs in `CatalogCmsSection.tsx`. | **Fixed & Verified** (`test:a11y` `4/4`, `0` violations) |
+| `P3.1-VER-01` | Verification Coverage | Automated Playwright (`16/16`), `@axe-core/playwright` (`4/4`), static checks, `test:unit` (`50/50`), `test:security` (`19/19`), 2 consecutive `test:integration` runs (`28/28` x 2), and `next build` (`83` routes) all passed against `BoutiqueStudioDB_Test`. | Supersedes `AUD-039` / `AUD-041` pending-browser-runner notes cleanly. | **Verified** |
+
+### Remaining Non-Blocking / Pre-Production Gates (Outside Phase 3.2 Scope)
+
+- **Database Migration `007_oauth_external_logins.sql`:** Approved for isolated test database execution (`PHASE_3_1_MIGRATION_007_FINAL_REVIEW.md`); **not executed** against `BoutiqueStudioDB_Test` or any live database during Phase 3 / 3.1 / 3.2.
+- **Demo Seed / Verify / Cleanup CLI (`src/database/scripts/demo-seed.ts`):** Aligned with `001`–`006` DDL and verified via unit tests and `--dry-run`; **not executed live** against any database during Phase 3 / 3.1 / 3.2.
+- **Production Infrastructure (Phase 4+):** `OTP_PROVIDER` / `EMAIL_PROVIDER` remain `MOCK` locally; live Razorpay credentials, OAuth client credentials, cloud object storage (replacing local disk uploads), and dedicated monitoring/alerting remain required before production launch.

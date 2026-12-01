@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { formatInr, parseInrToPaise } from "@/shared/utils/money";
+import { ConfirmDialog } from "@/frontend/components/ui/ConfirmDialog";
 
 export interface CatalogMetaState {
   services: Array<{
@@ -119,9 +120,19 @@ export function CatalogCmsSection({
     status: "PUBLISHED" as "DRAFT" | "PUBLISHED" | "ARCHIVED",
   });
 
-  // Edit Selected Product + Upload Photo
+  // Edit Selected Product + Upload Photo + Add Variant
   const [editingProd, setEditingProd] = useState<AdminProductRow | null>(null);
+  const [confirmArchiveProd, setConfirmArchiveProd] = useState(false);
   const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [variantForm, setVariantForm] = useState({
+    sku: "",
+    sizeCode: "",
+    colorNameEn: "",
+    colorNameHi: "",
+    unit: "PIECE" as "PIECE" | "METER" | "ROLL" | "SET",
+    sellingPrice: 0,
+    initialStockQty: 5,
+  });
 
   // CMS Editor State
   const [activeCmsKey, setActiveCmsKey] = useState("about-designer");
@@ -248,8 +259,7 @@ export function CatalogCmsSection({
     await loadCatalogExtras();
   }
 
-  async function handleSaveProductEdit(e: React.FormEvent) {
-    e.preventDefault();
+  async function executeSaveProductEdit() {
     if (!editingProd) return;
     const res = await fetch("/api/admin/products", {
       method: "PATCH",
@@ -280,6 +290,56 @@ export function CatalogCmsSection({
     }
     setBanner(`Saved ${editingProd.NameEn} & invalidated storefront cache.`);
     setEditingProd(null);
+    await loadCatalogExtras();
+  }
+
+  async function handleSaveProductEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingProd) return;
+    if (editingProd.Status === "ARCHIVED") {
+      setConfirmArchiveProd(true);
+      return;
+    }
+    await executeSaveProductEdit();
+  }
+
+  async function handleAddVariant(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingProd) return;
+    if (variantForm.sku.trim().length < 3 || variantForm.colorNameEn.trim().length < 2) {
+      setBanner("Variant SKU (min 3 chars) and Colour Name EN (min 2 chars) are required.");
+      return;
+    }
+    const res = await fetch("/api/admin/products", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "ADD_VARIANT",
+        productId: editingProd.ProductId,
+        sku: variantForm.sku.trim(),
+        sizeCode: variantForm.sizeCode.trim() || null,
+        colorNameEn: variantForm.colorNameEn.trim(),
+        colorNameHi: variantForm.colorNameHi.trim() || null,
+        unit: variantForm.unit,
+        sellingPrice: Number(variantForm.sellingPrice),
+        initialStockQty: Number(variantForm.initialStockQty),
+      }),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.ok) {
+      setBanner(json?.error?.message ?? "Could not add product variant.");
+      return;
+    }
+    setVariantForm({
+      sku: "",
+      sizeCode: "",
+      colorNameEn: "",
+      colorNameHi: "",
+      unit: editingProd.ProductType === "FABRIC_MATERIAL" ? "METER" : "PIECE",
+      sellingPrice: editingProd.StartingPrice,
+      initialStockQty: 5,
+    });
+    setBanner(`Added variant (Variant ID ${json.data.productVariantId}) to ${editingProd.NameEn}.`);
     await loadCatalogExtras();
   }
 
@@ -445,6 +505,7 @@ export function CatalogCmsSection({
             </select>
             <input
               required
+              aria-label="Product URL slug"
               placeholder="url-slug (lowercase-hyphens)"
               value={createForm.slug}
               onChange={(e) => setCreateForm({ ...createForm, slug: e.target.value })}
@@ -452,6 +513,7 @@ export function CatalogCmsSection({
             />
             <input
               required
+              aria-label="SKU Prefix"
               placeholder="SKU Prefix (e.g. BRD-LEH-10)"
               value={createForm.skuPrefix}
               onChange={(e) => setCreateForm({ ...createForm, skuPrefix: e.target.value })}
@@ -459,6 +521,7 @@ export function CatalogCmsSection({
             />
             <input
               required
+              aria-label="Product Name English"
               placeholder="Product Name (English)"
               value={createForm.nameEn}
               onChange={(e) => setCreateForm({ ...createForm, nameEn: e.target.value })}
@@ -466,6 +529,7 @@ export function CatalogCmsSection({
             />
             <input
               required
+              aria-label="Product Name Hindi"
               placeholder="उत्पाद नाम (हिन्दी)"
               value={createForm.nameHi}
               onChange={(e) => setCreateForm({ ...createForm, nameHi: e.target.value })}
@@ -474,6 +538,7 @@ export function CatalogCmsSection({
             <input
               type="number"
               min="0"
+              aria-label="Starting Price INR"
               placeholder="Starting Price (INR)"
               value={createForm.startingPrice}
               onChange={(e) =>
@@ -484,6 +549,7 @@ export function CatalogCmsSection({
             <input
               type="number"
               min="0"
+              aria-label="Initial stock quantity"
               placeholder="Initial Stock"
               value={createForm.initialStockQty}
               onChange={(e) =>
@@ -634,6 +700,7 @@ export function CatalogCmsSection({
             >
               <input
                 type="file"
+                aria-label="Upload primary product WebP photo"
                 accept="image/jpeg,image/png,image/webp"
                 onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
                 className="text-xs"
@@ -644,6 +711,89 @@ export function CatalogCmsSection({
                 className="min-h-10 bg-[#292525] px-4 text-white uppercase disabled:opacity-40"
               >
                 Upload Primary WebP Photo
+              </button>
+            </form>
+
+            <form
+              onSubmit={handleAddVariant}
+              className="grid gap-2.5 border-t border-[#B89A62]/30 pt-3 sm:grid-cols-4"
+            >
+              <p className="font-semibold text-[#651E35] uppercase sm:col-span-4">
+                Add Product Variant (SKU / Size / Colour / Stock)
+              </p>
+              <input
+                required
+                aria-label="Variant SKU"
+                placeholder="Variant SKU (e.g. BRD-LEH-10-M)"
+                value={variantForm.sku}
+                onChange={(e) => setVariantForm({ ...variantForm, sku: e.target.value })}
+                className="h-10 border bg-white px-2 uppercase"
+              />
+              <input
+                aria-label="Size code"
+                placeholder="Size (S, M, FREE, 2.5M)"
+                value={variantForm.sizeCode}
+                onChange={(e) => setVariantForm({ ...variantForm, sizeCode: e.target.value })}
+                className="h-10 border bg-white px-2"
+              />
+              <input
+                required
+                aria-label="Colour name English"
+                placeholder="Colour (EN, e.g. Sindoor Red)"
+                value={variantForm.colorNameEn}
+                onChange={(e) => setVariantForm({ ...variantForm, colorNameEn: e.target.value })}
+                className="h-10 border bg-white px-2"
+              />
+              <input
+                aria-label="Colour name Hindi"
+                placeholder="रंग (हिन्दी, optional)"
+                value={variantForm.colorNameHi}
+                onChange={(e) => setVariantForm({ ...variantForm, colorNameHi: e.target.value })}
+                className="h-10 border bg-white px-2"
+              />
+              <select
+                aria-label="Variant unit"
+                value={variantForm.unit}
+                onChange={(e) =>
+                  setVariantForm({
+                    ...variantForm,
+                    unit: e.target.value as typeof variantForm.unit,
+                  })
+                }
+                className="h-10 border bg-white px-2"
+              >
+                <option value="PIECE">PIECE</option>
+                <option value="METER">METER</option>
+                <option value="ROLL">ROLL</option>
+                <option value="SET">SET</option>
+              </select>
+              <input
+                type="number"
+                min={0}
+                aria-label="Variant selling price INR"
+                placeholder="Selling Price (INR)"
+                value={variantForm.sellingPrice}
+                onChange={(e) =>
+                  setVariantForm({ ...variantForm, sellingPrice: Number(e.target.value) })
+                }
+                className="h-10 border bg-white px-2"
+              />
+              <input
+                type="number"
+                min={0}
+                aria-label="Variant initial stock"
+                placeholder="Initial Stock"
+                value={variantForm.initialStockQty}
+                onChange={(e) =>
+                  setVariantForm({ ...variantForm, initialStockQty: Number(e.target.value) })
+                }
+                className="h-10 border bg-white px-2"
+              />
+              <button
+                type="submit"
+                className="min-h-10 bg-[#651E35] px-4 font-medium text-white uppercase"
+              >
+                + Add Variant
               </button>
             </form>
           </div>
@@ -676,10 +826,21 @@ export function CatalogCmsSection({
                     {canWriteProducts && (
                       <button
                         type="button"
-                        onClick={() => setEditingProd(p)}
+                        onClick={() => {
+                          setEditingProd(p);
+                          setVariantForm({
+                            sku: "",
+                            sizeCode: "",
+                            colorNameEn: "",
+                            colorNameHi: "",
+                            unit: p.ProductType === "FABRIC_MATERIAL" ? "METER" : "PIECE",
+                            sellingPrice: p.StartingPrice,
+                            initialStockQty: 5,
+                          });
+                        }}
                         className="min-h-9 border border-[#651E35] px-3 text-[#651E35]"
                       >
-                        Edit / Photo
+                        Edit / Variants / Photo
                       </button>
                     )}
                   </td>
@@ -708,12 +869,13 @@ export function CatalogCmsSection({
                 >
                   <div>
                     <p className="font-semibold">{s.NameEn}</p>
-                    <p className="text-[11px] text-[#292525]/60">{s.PricingMode}</p>
+                    <p className="text-[11px] text-[#575050]">{s.PricingMode}</p>
                   </div>
                   <div className="flex items-center gap-2">
                     <input
                       type="number"
                       min="0"
+                      aria-label={`Price in INR for ${s.NameEn}`}
                       disabled={isCustomOnly}
                       placeholder={isCustomOnly ? "Quote only" : "INR"}
                       value={draft}
@@ -743,6 +905,7 @@ export function CatalogCmsSection({
               <form noValidate onSubmit={handleCreateCoupon} className="flex flex-wrap gap-2">
                 <input
                   required
+                  aria-label="New coupon code"
                   value={couponCode}
                   maxLength={40}
                   onChange={(e) => setCouponCode(e.target.value)}
@@ -753,6 +916,7 @@ export function CatalogCmsSection({
                   type="number"
                   min={1}
                   max={75}
+                  aria-label="Coupon discount percentage"
                   value={couponVal}
                   onChange={(e) => setCouponVal(Number(e.target.value))}
                   className="h-11 w-20 border px-2"
@@ -785,7 +949,7 @@ export function CatalogCmsSection({
                     <p className="font-semibold">
                       {r.Title} ({r.Rating}/5) — {r.FullName}
                     </p>
-                    <p className="text-[#292525]/60">Status: {r.ModerationStatus}</p>
+                    <p className="text-[#575050]">Status: {r.ModerationStatus}</p>
                   </div>
                   {canManageCms && (
                     <div className="flex flex-wrap gap-1.5">
@@ -897,6 +1061,22 @@ export function CatalogCmsSection({
           </div>
         </form>
       )}
+      <ConfirmDialog
+        open={confirmArchiveProd}
+        title="Confirm Product Archive"
+        description={
+          editingProd
+            ? `Are you sure you want to archive "${editingProd.NameEn}"? It will be hidden from the storefront catalog.`
+            : ""
+        }
+        confirmLabel="Archive Product"
+        danger
+        onCancel={() => setConfirmArchiveProd(false)}
+        onConfirm={() => {
+          setConfirmArchiveProd(false);
+          void executeSaveProductEdit();
+        }}
+      />
     </div>
   );
 }

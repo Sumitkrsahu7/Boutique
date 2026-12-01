@@ -47,6 +47,7 @@ export function DesignStudioClient({
   const [measurements, setMeasurements] = useState<MeasurementOption[]>(initialMeasurements ?? []);
   const budgetMinRef = useRef<HTMLInputElement>(null);
   const budgetMaxRef = useRef<HTMLInputElement>(null);
+  const draftRestoredRef = useRef(false);
 
   const [garmentCategory, setGarmentCategory] = useState("Bridal Lehenga");
   const [outfitStyle, setOutfitStyle] = useState("");
@@ -102,6 +103,70 @@ export function DesignStudioClient({
       active = false;
     };
   }, [initialAuthenticated]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const timer = window.setTimeout(() => {
+      try {
+        const saved = window.sessionStorage.getItem("boutique:studio-draft");
+        if (!saved) return;
+        const d = JSON.parse(saved) as Record<string, string>;
+        if (d.garmentCategory) setGarmentCategory(d.garmentCategory);
+        if (d.outfitStyle) setOutfitStyle(d.outfitStyle);
+        if (d.occasion) setOccasion(d.occasion);
+        if (d.preferredFabric) setPreferredFabric(d.preferredFabric);
+        if (d.preferredColor) setPreferredColor(d.preferredColor);
+        if (d.embroideryPreference) setEmbroideryPreference(d.embroideryPreference);
+        if (d.embellishmentPreference) setEmbellishmentPreference(d.embellishmentPreference);
+        if (d.budgetMin) setBudgetMin(d.budgetMin);
+        if (d.budgetMax) setBudgetMax(d.budgetMax);
+        if (d.eventDate) setEventDate(d.eventDate);
+        if (d.specialInstructions) setSpecialInstructions(d.specialInstructions);
+      } catch {
+        // Ignore malformed session draft
+      } finally {
+        draftRestoredRef.current = true;
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || createdResult || !draftRestoredRef.current) return;
+    try {
+      window.sessionStorage.setItem(
+        "boutique:studio-draft",
+        JSON.stringify({
+          garmentCategory,
+          outfitStyle,
+          occasion,
+          preferredFabric,
+          preferredColor,
+          embroideryPreference,
+          embellishmentPreference,
+          budgetMin,
+          budgetMax,
+          eventDate,
+          specialInstructions,
+        }),
+      );
+    } catch {
+      // Ignore sessionStorage quota issues
+    }
+  }, [
+    createdResult,
+    garmentCategory,
+    outfitStyle,
+    occasion,
+    preferredFabric,
+    preferredColor,
+    embroideryPreference,
+    embellishmentPreference,
+    budgetMin,
+    budgetMax,
+    eventDate,
+    specialInstructions,
+  ]);
 
   function handleFileSelect(selected: FileList | null) {
     setFileError(null);
@@ -225,6 +290,11 @@ export function DesignStudioClient({
         }
       }
 
+      try {
+        window.sessionStorage.removeItem("boutique:studio-draft");
+      } catch {
+        // Ignore storage error
+      }
       setCreatedResult({
         designRequestId: dr.designRequestId,
         requestCode: dr.requestCode,
@@ -412,6 +482,7 @@ export function DesignStudioClient({
             <input
               id="dr-event-date"
               type="date"
+              min={new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })}
               value={eventDate}
               onChange={(e) => setEventDate(e.target.value)}
               className="mt-1.5 h-11 w-full border border-[#B89A62]/50 px-3 text-sm"

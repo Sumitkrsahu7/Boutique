@@ -20,6 +20,8 @@ export class AppDatabaseError extends Error {
     | "NOT_FOUND"
     | "ACCOUNT_LOCKED"
     | "CONSENT_REQUIRED"
+    | "ONBOARDING_ALREADY_COMPLETED"
+    | "EMAIL_ACCOUNT_CONFLICT"
     | "EMPTY_CART"
     | "DB_BUSY"
     | "DB_ERROR";

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Calendar, Scissors } from "lucide-react";
 import { getMessages, pickLocalized, resolveLocale } from "@/frontend/lib/i18n";
+import { formatServiceGroup } from "@/frontend/lib/labels";
 import { formatInr, parseInrToPaise } from "@/shared/utils/money";
 import { serializeJsonLd } from "@/shared/utils/seo";
 import {
@@ -82,7 +83,7 @@ export default async function CustomTailoringPage({
             >
               <div>
                 <div className="flex items-center justify-between text-xs text-[#7A5C28]">
-                  <span>{svc.serviceGroup}</span>
+                  <span>{formatServiceGroup(svc.serviceGroup, locale)}</span>
                   <span>
                     {svc.estimatedDaysMin}–{svc.estimatedDaysMax} {locale === "hi" ? "दिन" : "days"}
                   </span>
@@ -109,7 +110,7 @@ export default async function CustomTailoringPage({
                   )}
                 </p>
                 {svc.tierLabelEn && (
-                  <p className="mt-1 text-xs text-[#292525]/60">
+                  <p className="mt-1 text-xs text-[#575050]">
                     {pickLocalized(locale, svc.tierLabelEn, svc.tierLabelHi)}
                   </p>
                 )}

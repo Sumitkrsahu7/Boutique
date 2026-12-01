@@ -56,7 +56,8 @@ export async function POST(req: NextRequest) {
           OR EXISTS (
             SELECT 1
             FROM dbo.OrderItems oi
-            WHERE oi.OrderId = o.OrderId AND oi.ProductId = @ProdId
+            INNER JOIN dbo.ProductVariants pv ON pv.ProductVariantId = oi.ProductVariantId
+            WHERE oi.OrderId = o.OrderId AND pv.ProductId = @ProdId
           )
         )
     `);

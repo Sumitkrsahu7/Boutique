@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { formatInr, parseInrToPaise } from "@/shared/utils/money";
+import { ConfirmDialog } from "@/frontend/components/ui/ConfirmDialog";
 
 export interface AdminOrderRow {
   OrderId: number;
@@ -112,6 +113,11 @@ export function OrdersProductionSection({
   const [assignmentDrafts, setAssignmentDrafts] = useState<
     Record<number, { stage: string; status: string; notes: string }>
   >({});
+  const [pendingStatusConfirm, setPendingStatusConfirm] = useState<{
+    orderId: number;
+    orderNumber: string;
+    toStatus: string;
+  } | null>(null);
 
   const loadProduction = useCallback(async () => {
     try {
@@ -241,6 +247,7 @@ export function OrdersProductionSection({
     <div className="space-y-6 text-xs">
       <div className="flex flex-wrap gap-3 border border-[#B89A62]/30 bg-white p-4">
         <input
+          aria-label="Search order number or client name"
           value={orderSearch}
           onChange={(e) => setOrderSearch(e.target.value)}
           placeholder="Search order # or client name..."
@@ -293,7 +300,7 @@ export function OrdersProductionSection({
           <tbody>
             {orders.length === 0 ? (
               <tr>
-                <td colSpan={5} className="p-4 text-center text-[#292525]/60">
+                <td colSpan={5} className="p-4 text-center text-[#575050]">
                   No orders matched your filter.
                 </td>
               </tr>
@@ -335,7 +342,19 @@ export function OrdersProductionSection({
                           disabled={
                             !statusUpdates[o.OrderId] || statusUpdates[o.OrderId] === o.Status
                           }
-                          onClick={() => void handleOrderStatusSave(o.OrderId)}
+                          onClick={() => {
+                            const nextStatus = statusUpdates[o.OrderId];
+                            if (!nextStatus) return;
+                            if (nextStatus === "CANCELLED" || nextStatus === "REFUNDED") {
+                              setPendingStatusConfirm({
+                                orderId: o.OrderId,
+                                orderNumber: o.OrderNumber,
+                                toStatus: nextStatus,
+                              });
+                              return;
+                            }
+                            void handleOrderStatusSave(o.OrderId);
+                          }}
                           className="min-h-11 bg-[#651E35] px-3 font-medium text-white disabled:cursor-not-allowed disabled:opacity-45"
                         >
                           Update
@@ -423,6 +442,7 @@ export function OrdersProductionSection({
               Assign Stage
             </button>
             <input
+              aria-label="Production instructions or notes"
               value={newNotes}
               onChange={(e) => setNewNotes(e.target.value)}
               placeholder="Atelier tailoring or embroidery instructions..."
@@ -432,9 +452,9 @@ export function OrdersProductionSection({
         )}
 
         {loadingProd ? (
-          <p className="text-[#292525]/65">Loading atelier production queue...</p>
+          <p className="text-[#575050]">Loading atelier production queue...</p>
         ) : assignments.length === 0 ? (
-          <p className="text-[#292525]/65">No active production assignments yet.</p>
+          <p className="text-[#575050]">No active production assignments yet.</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left">
@@ -463,12 +483,12 @@ export function OrdersProductionSection({
                           {a.ItemTitle ? ` · ${a.ItemTitle}` : ""}
                         </p>
                         {a.DueDate && (
-                          <p className="text-[11px] text-[#292525]/60">Due: {a.DueDate}</p>
+                          <p className="text-[11px] text-[#575050]">Due: {a.DueDate}</p>
                         )}
                       </td>
                       <td className="p-2.5">
                         <p className="font-medium">{a.AssignedStaffName}</p>
-                        <p className="text-[11px] text-[#292525]/60">
+                        <p className="text-[11px] text-[#575050]">
                           {a.AssignedEmployeeCode} · {a.AssignedDepartment}
                         </p>
                       </td>
@@ -543,6 +563,25 @@ export function OrdersProductionSection({
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingStatusConfirm)}
+        title="Confirm Destructive Order Transition"
+        description={
+          pendingStatusConfirm
+            ? `Are you sure you want to transition order ${pendingStatusConfirm.orderNumber} to ${pendingStatusConfirm.toStatus}? This releases reserved stock or initiates final closure.`
+            : ""
+        }
+        confirmLabel={`Confirm ${pendingStatusConfirm?.toStatus ?? ""}`}
+        danger
+        onCancel={() => setPendingStatusConfirm(null)}
+        onConfirm={() => {
+          if (!pendingStatusConfirm) return;
+          const orderId = pendingStatusConfirm.orderId;
+          setPendingStatusConfirm(null);
+          void handleOrderStatusSave(orderId);
+        }}
+      />
     </div>
   );
 }

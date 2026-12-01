@@ -132,6 +132,7 @@ export async function findOrCreateCustomerAccount(params: {
   email?: string;
   consentAccepted?: boolean;
   preferredLocale?: "en" | "hi";
+  requireNewUser?: boolean;
 }): Promise<{ userId: number; customerProfileId: number; isNew: boolean }> {
   const normalized = params.identifier.trim().toLowerCase();
 
@@ -158,6 +159,12 @@ export async function findOrCreateCustomerAccount(params: {
 
     const row = existing.recordset[0];
     if (row) {
+      if (params.requireNewUser) {
+        throw new AppDatabaseError(
+          "ONBOARDING_ALREADY_COMPLETED",
+          "Account onboarding has already been completed. Please sign in normally.",
+        );
+      }
       if (row.Status !== "ACTIVE") {
         throw new AppDatabaseError("ACCOUNT_LOCKED", "Account is currently inactive or locked.");
       }
@@ -178,9 +185,28 @@ export async function findOrCreateCustomerAccount(params: {
       throw new AppDatabaseError("CONSENT_REQUIRED", "CONSENT_REQUIRED");
     }
 
+    // Prevent staff/customer email collision (UX_Users_Email) or cross-linking staff accounts
+    if (params.channel === "EMAIL") {
+      const emailTaken = await new sql.Request(tx)
+        .input("Identifier", sql.NVarChar(254), normalized)
+        .query<{ UserId: number; UserType: string }>(
+          "SELECT TOP 1 UserId, UserType FROM dbo.Users WITH (UPDLOCK, HOLDLOCK) WHERE Email = @Identifier",
+        );
+      if (emailTaken.recordset[0]) {
+        throw new AppDatabaseError(
+          "EMAIL_ACCOUNT_CONFLICT",
+          "Unable to complete registration with this email address. Please sign in with mobile OTP or contact boutique support.",
+        );
+      }
+    }
+
     const mobile = params.channel === "MOBILE" ? normalized : null;
-    // Never bind an unverified email onto Users.Email during MOBILE signup (prevents pre-takeover & enumeration)
+    // Never bind an unverified email onto Users.Email during MOBILE signup (prevents pre-takeover & UX_Users_Email squatting)
     const email = params.channel === "EMAIL" ? normalized : null;
+    const unverifiedContactNote =
+      params.channel === "MOBILE" && params.email?.trim()
+        ? `Unverified contact email provided at registration: ${params.email.trim().toLowerCase()}`
+        : null;
 
     const insUser = await new sql.Request(tx)
       .input("Email", sql.NVarChar(254), email)
@@ -198,12 +224,13 @@ export async function findOrCreateCustomerAccount(params: {
 
     const insProfile = await new sql.Request(tx)
       .input("UserId", sql.BigInt, userId)
-      .input("FullName", sql.NVarChar(150), params.fullName?.trim() || "Valued Patron").query<{
+      .input("FullName", sql.NVarChar(150), params.fullName?.trim() || "Valued Patron")
+      .input("Notes", sql.NVarChar(1000), unverifiedContactNote).query<{
       CustomerProfileId: number;
     }>(`
-        INSERT INTO dbo.CustomerProfiles (UserId, FullName)
+        INSERT INTO dbo.CustomerProfiles (UserId, FullName, Notes)
         OUTPUT INSERTED.CustomerProfileId
-        VALUES (@UserId, @FullName)
+        VALUES (@UserId, @FullName, @Notes)
       `);
 
     await new sql.Request(tx)
@@ -277,6 +304,15 @@ export async function authenticateStaffLogin(params: {
     };
   }
 
+  if (staff.LockedUntilUtc && staff.LockedUntilUtc.getTime() > Date.now()) {
+    return {
+      ok: false,
+      code: "ACCOUNT_LOCKED",
+      message: "Account temporarily locked due to failed attempts.",
+      status: 423,
+    };
+  }
+
   if (!validPw) {
     await recordFailedStaffAttempt(pool, staff.UserId);
     return {
@@ -284,15 +320,6 @@ export async function authenticateStaffLogin(params: {
       code: "INVALID_CREDENTIALS",
       message: "Invalid staff credentials.",
       status: 401,
-    };
-  }
-
-  if (staff.LockedUntilUtc && staff.LockedUntilUtc.getTime() > Date.now()) {
-    return {
-      ok: false,
-      code: "ACCOUNT_LOCKED",
-      message: "Account temporarily locked due to failed attempts.",
-      status: 423,
     };
   }
 

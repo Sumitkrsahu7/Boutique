@@ -52,6 +52,8 @@ export async function GET(req: NextRequest) {
     productType: productTypeRaw ?? undefined,
     search: sp.get("q") ?? undefined,
     featuredOnly: sp.get("featured") === "1",
+    customizableOnly: sp.get("customizable") === "1",
+    inStockOnly: sp.get("inStock") === "1",
     minPrice,
     maxPrice,
     sort,

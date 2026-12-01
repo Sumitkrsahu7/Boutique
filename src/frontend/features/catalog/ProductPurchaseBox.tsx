@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Heart, ShoppingBag, CheckCircle2 } from "lucide-react";
+import { Heart, ShoppingBag, CheckCircle2, Ruler } from "lucide-react";
 import type { Locale } from "@/frontend/lib/i18n";
 import { formatInr, parseInrToPaise } from "@/shared/utils/money";
 
@@ -55,6 +55,9 @@ export function ProductPurchaseBox({
     null,
   );
   const [wishlistMsg, setWishlistMsg] = useState<string | null>(null);
+  const [wishlistSaved, setWishlistSaved] = useState(false);
+  const [wishlistBusy, setWishlistBusy] = useState(false);
+  const [sizeGuideOpen, setSizeGuideOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   if (!selected) {
@@ -90,7 +93,18 @@ export function ProductPurchaseBox({
     setQuantity(bounded);
   }
 
+  function handleDirectQtyInput(rawVal: string) {
+    const parsed = Number(rawVal);
+    if (!Number.isFinite(parsed)) return;
+    const step = current.stepQuantity > 0 ? current.stepQuantity : 1;
+    const steps = Math.max(0, Math.round((parsed - current.minOrderQuantity) / step));
+    const snapped = Number((current.minOrderQuantity + steps * step).toFixed(2));
+    const maxAllowed = Math.max(current.minOrderQuantity, current.availableQuantity);
+    setQuantity(Math.min(maxAllowed, Math.max(current.minOrderQuantity, snapped)));
+  }
+
   async function handleAddToCart() {
+    if (busy) return;
     setBusy(true);
     setStatusMsg(null);
     try {
@@ -98,8 +112,8 @@ export function ProductPurchaseBox({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          productVariantId: current.productVariantId,
-          quantity,
+          productVariantId: Number(current.productVariantId),
+          quantity: Number(quantity),
           customizationNote: note.trim() || undefined,
         }),
       });
@@ -113,15 +127,20 @@ export function ProductPurchaseBox({
         });
         return;
       }
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
         setStatusMsg({
           type: "err",
           text:
-            data.error?.message ??
+            data?.error?.message ??
             (locale === "hi" ? "बैग में जोड़ना संभव नहीं हुआ।" : "Could not add item to bag."),
         });
         return;
+      }
+      if (Array.isArray(data?.data?.items)) {
+        window.dispatchEvent(
+          new CustomEvent("boutique:bag-count", { detail: { count: data.data.items.length } }),
+        );
       }
       setStatusMsg({
         type: "ok",
@@ -130,18 +149,28 @@ export function ProductPurchaseBox({
             ? "आपके स्टूडियो पिकअप बैग में जोड़ दिया गया।"
             : "Added to your New Delhi studio pickup bag.",
       });
+    } catch {
+      setStatusMsg({
+        type: "err",
+        text:
+          locale === "hi"
+            ? "नेटवर्क त्रुटि: कृपया कनेक्शन जांचकर पुनः प्रयास करें।"
+            : "Network error while adding to your bag. Please retry.",
+      });
     } finally {
       setBusy(false);
     }
   }
 
   async function handleWishlist() {
+    if (wishlistBusy) return;
+    setWishlistBusy(true);
     setWishlistMsg(null);
     try {
       const res = await fetch("/api/v1/account/wishlist", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ productId }),
+        body: JSON.stringify({ productId: Number(productId) }),
       });
       if (res.status === 401) {
         setStatusMsg({
@@ -155,8 +184,10 @@ export function ProductPurchaseBox({
       }
       const data = await res.json().catch(() => null);
       if (res.ok && data?.ok) {
+        const saved = Boolean(data.data?.saved);
+        setWishlistSaved(saved);
         setWishlistMsg(
-          data.data.saved
+          saved
             ? locale === "hi"
               ? "विशलिस्ट में सहेजा गया"
               : "Saved to wishlist"
@@ -174,8 +205,14 @@ export function ProductPurchaseBox({
       setWishlistMsg(
         locale === "hi" ? "नेटवर्क त्रुटि हुई।" : "Network error while updating wishlist.",
       );
+    } finally {
+      setWishlistBusy(false);
     }
   }
+
+  const sizeOptions = Array.from(
+    new Set(variants.map((v) => v.sizeCode).filter((s): s is string => Boolean(s))),
+  );
 
   return (
     <div className="space-y-6 border-t border-[#B89A62]/30 pt-6">
@@ -186,7 +223,7 @@ export function ProductPurchaseBox({
             {isMeter ? (locale === "hi" ? " / मीटर" : " / meter") : ""}
           </span>
           {regularText && (
-            <span className="text-base text-[#292525]/50 line-through">{regularText}</span>
+            <span className="text-base text-[#575050] line-through">{regularText}</span>
           )}
         </div>
         <span
@@ -237,13 +274,51 @@ export function ProductPurchaseBox({
             );
           })}
         </div>
-        <p className="text-[11px] text-[#292525]/60">SKU: {selected.sku}</p>
+        <p className="text-xs text-[#575050]">SKU: {selected.sku}</p>
+        {(sizeOptions.length > 0 || isCustomizable) && (
+          <div>
+            <button
+              type="button"
+              aria-expanded={sizeGuideOpen}
+              onClick={() => setSizeGuideOpen((prev) => !prev)}
+              className="inline-flex min-h-11 items-center gap-1.5 text-xs font-medium text-[#651E35] underline underline-offset-4"
+            >
+              <Ruler className="h-3.5 w-3.5" />
+              <span>
+                {locale === "hi" ? "साइज व फिटिंग मार्गदर्शन" : "Size & Studio Fitting Guide"}
+              </span>
+            </button>
+            {sizeGuideOpen && (
+              <div className="mt-2 space-y-2 border border-[#B89A62]/40 bg-[#FAF7F0] p-3 text-xs text-[#292525]">
+                {sizeOptions.length > 0 && (
+                  <p>
+                    {locale === "hi" ? "उपलब्ध साइज कोड:" : "Available variant sizes:"}{" "}
+                    <strong>{sizeOptions.join(", ")}</strong>
+                  </p>
+                )}
+                <p>
+                  {locale === "hi"
+                    ? "हर बेस्पोक व सेमी-स्टिच्ड परिधान की अंतिम फिटिंग आपकी माप पुस्तिका या इन-स्टोर ट्रायल के अनुसार की जाती है।"
+                    : "Bespoke and customizable outfits are tailored to your personal Measurement Book profile and refined during your New Delhi studio fitting."}
+                </p>
+                <Link
+                  href={`/${locale}/account?tab=measurements`}
+                  className="inline-block font-semibold text-[#651E35] underline underline-offset-4"
+                >
+                  {locale === "hi"
+                    ? "मेरी माप पुस्तिका देखें / अपडेट करें →"
+                    : "Open Measurement Book →"}
+                </Link>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="space-y-2">
         <p
           id="purchase-qty-label"
-          className="block text-xs font-medium tracking-wider text-[#292525]/75 uppercase"
+          className="block text-xs font-medium tracking-wider text-[#292525]/80 uppercase"
         >
           {isMeter ? labels.selectMeters : labels.selectPieces}
         </p>
@@ -261,9 +336,24 @@ export function ProductPurchaseBox({
           >
             −
           </button>
-          <span className="min-w-[4.5rem] px-3 text-center text-sm font-semibold">
-            {quantity} {isMeter ? (locale === "hi" ? "मी." : "m") : ""}
-          </span>
+          <input
+            type="number"
+            aria-label={isMeter ? labels.selectMeters : labels.selectPieces}
+            min={selected.minOrderQuantity}
+            max={Math.max(selected.minOrderQuantity, selected.availableQuantity)}
+            step={selected.stepQuantity > 0 ? selected.stepQuantity : 1}
+            disabled={selected.availableQuantity <= 0}
+            value={quantity}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              if (Number.isFinite(v)) setQuantity(v);
+            }}
+            onBlur={(e) => handleDirectQtyInput(e.target.value)}
+            className="h-11 w-20 bg-white text-center text-sm font-semibold text-[#292525]"
+          />
+          {isMeter && (
+            <span className="pr-2 text-xs text-[#575050]">{locale === "hi" ? "मी." : "m"}</span>
+          )}
           <button
             type="button"
             onClick={() => adjustQty(1)}
@@ -306,6 +396,7 @@ export function ProductPurchaseBox({
         <button
           type="button"
           onClick={handleAddToCart}
+          aria-busy={busy}
           disabled={busy || selected.availableQuantity <= 0}
           className="inline-flex min-h-12 flex-1 items-center justify-center gap-2 bg-[#651E35] px-6 text-sm font-medium text-white transition-colors hover:bg-[#4e1628] disabled:cursor-not-allowed disabled:opacity-50"
         >
@@ -316,9 +407,11 @@ export function ProductPurchaseBox({
         <button
           type="button"
           onClick={handleWishlist}
-          className="inline-flex min-h-12 items-center gap-2 border border-[#B89A62] bg-white px-4 text-xs font-medium text-[#292525] hover:bg-[#F2E9DC]"
+          disabled={wishlistBusy}
+          aria-pressed={wishlistSaved}
+          className="inline-flex min-h-12 items-center gap-2 border border-[#B89A62] bg-white px-4 text-xs font-medium text-[#292525] hover:bg-[#F2E9DC] disabled:opacity-50"
         >
-          <Heart className="h-4 w-4 text-[#651E35]" />
+          <Heart className={`h-4 w-4 text-[#651E35] ${wishlistSaved ? "fill-[#651E35]" : ""}`} />
           <span>{labels.addToWishlist}</span>
         </button>
       </div>
@@ -327,7 +420,7 @@ export function ProductPurchaseBox({
 
       {statusMsg && (
         <div
-          role="status"
+          role={statusMsg.type === "err" ? "alert" : "status"}
           className={`border p-3 text-sm ${
             statusMsg.type === "ok"
               ? "border-[#B89A62] bg-[#F2E9DC] text-[#292525]"
@@ -340,6 +433,16 @@ export function ProductPurchaseBox({
             )}
             <span>{statusMsg.text}</span>
           </p>
+          {statusMsg.type === "err" && (
+            <button
+              type="button"
+              onClick={handleAddToCart}
+              disabled={busy}
+              className="mt-2 inline-flex min-h-9 items-center border border-[#651E35] bg-white px-3 text-xs font-semibold text-[#651E35] hover:bg-[#651E35] hover:text-white"
+            >
+              {locale === "hi" ? "पुनः प्रयास करें" : "Retry Add to Bag"}
+            </button>
+          )}
           {statusMsg.type === "ok" && (
             <Link
               href={`/${locale}/cart`}

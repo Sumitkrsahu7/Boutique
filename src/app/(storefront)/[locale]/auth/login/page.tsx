@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { resolveLocale } from "@/frontend/lib/i18n";
 import { getCustomerSession } from "@/backend/auth/session";
+import { getOAuthCapabilities } from "@/backend/auth/oauth";
 import { CustomerOtpAuthClient } from "@/frontend/features/auth/CustomerOtpAuthClient";
 
 export const dynamic = "force-dynamic";
@@ -35,6 +36,8 @@ export default async function CustomerLoginPage({
     redirect(`/${locale}/account`);
   }
 
+  const oauthCaps = getOAuthCapabilities();
+
   return (
     <div className="mx-auto max-w-4xl px-4 py-14 sm:px-6 lg:px-8">
       <div className="mb-8 text-center">
@@ -46,7 +49,11 @@ export default async function CustomerLoginPage({
         </h1>
       </div>
 
-      <CustomerOtpAuthClient locale={locale} nextPath={sp.next ?? `/${locale}/account`} />
+      <CustomerOtpAuthClient
+        locale={locale}
+        nextPath={sp.next ?? `/${locale}/account`}
+        oauthCapabilities={oauthCaps}
+      />
     </div>
   );
 }

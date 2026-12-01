@@ -307,7 +307,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
                     <p className="font-medium text-[#292525]">
                       {pickLocalized(locale, svc.nameEn, svc.nameHi)}
                     </p>
-                    <p className="text-xs text-[#292525]/60">
+                    <p className="text-xs text-[#575050]">
                       {svc.estimatedDaysMin}–{svc.estimatedDaysMax}{" "}
                       {locale === "hi" ? "कार्य दिवस" : "business days"}
                     </p>
@@ -335,7 +335,9 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
 
           <div className="flex flex-col justify-between border border-[#B89A62]/40 bg-[#F2E9DC]/60 p-8 lg:col-span-7">
             <div className="space-y-4">
-              <p className="text-xs tracking-[0.2em] text-[#651E35] uppercase">Bespoke Atelier</p>
+              <p className="text-xs tracking-[0.2em] text-[#651E35] uppercase">
+                {locale === "hi" ? "बेस्पोक अटेलियर" : "Bespoke Atelier"}
+              </p>
               <h2 className="font-serif text-3xl font-semibold text-[#292525] sm:text-4xl">
                 {m.home.studioIntroTitle}
               </h2>
@@ -387,13 +389,13 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
               className="border border-[#B89A62]/35 bg-white p-6 transition-colors hover:border-[#B89A62]"
             >
               <div className="flex items-center justify-between border-b border-[#F2E9DC] pb-3">
-                <span className="font-serif text-2xl font-semibold text-[#B89A62]">
+                <span className="font-serif text-2xl font-semibold text-[#7A5C28]">
                   {`0${index + 1}`}
                 </span>
                 <span className="h-px w-10 bg-[#B89A62]/50" />
               </div>
               <h3 className="mt-4 font-serif text-xl font-semibold text-[#651E35]">{step.title}</h3>
-              <p className="mt-3 text-sm leading-relaxed text-[#292525]/75">{step.desc}</p>
+              <p className="mt-3 text-sm leading-relaxed text-[#292525]/80">{step.desc}</p>
             </div>
           ))}
         </div>
@@ -403,7 +405,11 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
       <section className="border-y border-[#B89A62]/30 bg-[#651E35] py-16 text-[#FAF7F0]">
         <div className="mx-auto grid max-w-7xl items-center gap-10 px-4 sm:px-6 lg:grid-cols-12 lg:px-8">
           <div className="space-y-4 lg:col-span-7">
-            <p className="text-xs tracking-[0.2em] text-[#D8B7B5] uppercase">{settings.city}</p>
+            <p className="text-xs tracking-[0.2em] text-[#D8B7B5] uppercase">
+              {locale === "hi" && settings.city === "New Delhi, India"
+                ? "नई दिल्ली, भारत"
+                : settings.city}
+            </p>
             <h2 className="font-serif text-3xl font-semibold sm:text-4xl">
               {m.home.designerIntroTitle}
             </h2>
@@ -460,12 +466,21 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
               <div className="grid gap-4 sm:grid-cols-2">
                 {reviews.slice(0, 4).map((rev) => (
                   <article key={rev.ReviewId} className="border border-[#B89A62]/30 bg-white p-5">
-                    <p className="text-xs font-medium text-[#7A5C28]">{"★".repeat(rev.Rating)}</p>
+                    <p
+                      aria-label={
+                        locale === "hi"
+                          ? `5 में से ${rev.Rating} स्टार`
+                          : `${rev.Rating} out of 5 stars`
+                      }
+                      className="text-xs font-medium text-[#7A5C28]"
+                    >
+                      <span aria-hidden="true">{"★".repeat(rev.Rating)}</span>
+                    </p>
                     <h3 className="mt-2 font-serif text-lg font-medium text-[#292525]">
                       {rev.Title}
                     </h3>
-                    <p className="mt-2 text-sm text-[#292525]/75">{rev.Body}</p>
-                    <p className="mt-3 text-xs text-[#292525]/60">
+                    <p className="mt-2 text-sm text-[#292525]/80">{rev.Body}</p>
+                    <p className="mt-3 text-xs text-[#575050]">
                       — {rev.CustomerName}
                       {rev.VerifiedPurchase
                         ? locale === "hi"
@@ -515,11 +530,21 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
                 </p>
                 <p className="flex items-center gap-2">
                   <Phone className="h-4 w-4 shrink-0 text-[#651E35]" />
-                  <span>{settings.phone}</span>
+                  <a
+                    href={`tel:${settings.phone.replace(/[^\d+]/g, "")}`}
+                    className="underline-offset-4 hover:text-[#651E35] hover:underline"
+                  >
+                    {settings.phone}
+                  </a>
                 </p>
                 <p className="flex items-center gap-2">
                   <Mail className="h-4 w-4 shrink-0 text-[#651E35]" />
-                  <span>{settings.supportEmail}</span>
+                  <a
+                    href={`mailto:${settings.supportEmail}`}
+                    className="underline-offset-4 hover:text-[#651E35] hover:underline"
+                  >
+                    {settings.supportEmail}
+                  </a>
                 </p>
               </div>
             </div>

@@ -54,6 +54,15 @@ export const OtpVerifySchema = z
   })
   .superRefine((data, ctx) => validateChannelIdentifier(data, ctx));
 
+export const OtpOnboardingCompleteSchema = z.object({
+  action: z.literal("COMPLETE_ONBOARDING"),
+  onboardingToken: z.string().min(20).max(1000),
+  fullName: z.string().min(2).max(150),
+  email: z.string().email().max(254).optional(),
+  consentAccepted: z.literal(true),
+  preferredLocale: z.enum(["en", "hi"]).optional(),
+});
+
 export const PasswordLoginSchema = z.object({
   email: z.string().email().max(254),
   password: z.string().min(8).max(128),

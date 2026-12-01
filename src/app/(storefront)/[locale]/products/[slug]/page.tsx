@@ -9,7 +9,10 @@ import {
   getSafeAppUrl,
   getSafeBusinessSettings,
 } from "@/frontend/lib/storefront-data";
-import { getPublishedProductBySlug } from "@/database/repositories/storefront.repository";
+import {
+  getCachedApprovedProductReviews,
+  getPublishedProductBySlug,
+} from "@/database/repositories/storefront.repository";
 import { ProductGalleryClient } from "@/frontend/features/catalog/ProductGalleryClient";
 import { ProductPurchaseBox } from "@/frontend/features/catalog/ProductPurchaseBox";
 import { ProductCard } from "@/frontend/components/ProductCard";
@@ -69,6 +72,9 @@ export default async function ProductDetailPage({
   }
 
   const { product, variants, images, related } = data;
+  const productReviews = await getCachedApprovedProductReviews(product.productId, 8).catch(
+    () => [],
+  );
   const title = pickLocalized(locale, product.nameEn, product.nameHi);
   const desc = pickLocalized(locale, product.descriptionEn, product.descriptionHi);
   const categoryTitle = pickLocalized(locale, product.categoryNameEn, product.categoryNameHi);
@@ -244,6 +250,58 @@ export default async function ProductDetailPage({
             </dl>
           </div>
         </div>
+
+        <section className="mt-14 border-t border-[#B89A62]/30 pt-10">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-serif text-2xl font-semibold text-[#292525]">
+              {locale === "hi" ? "ग्राहक समीक्षाएं" : "Client Reviews"}
+            </h2>
+            <Link
+              href={`/${locale}/reviews`}
+              className="text-xs font-medium text-[#651E35] underline underline-offset-4"
+            >
+              {locale === "hi"
+                ? "सभी समीक्षाएं देखें / समीक्षा लिखें"
+                : "View all & share review →"}
+            </Link>
+          </div>
+          {productReviews.length === 0 ? (
+            <p className="mt-4 border border-[#B89A62]/25 bg-white p-5 text-sm text-[#575050]">
+              {locale === "hi"
+                ? "इस परिधान के लिए अभी तक कोई अनुमोदित समीक्षा नहीं है।"
+                : "No published reviews for this piece yet. Verified pickup clients may leave feedback after order completion."}
+            </p>
+          ) : (
+            <div className="mt-6 grid gap-4 md:grid-cols-2">
+              {productReviews.map((rev) => (
+                <article key={rev.ReviewId} className="border border-[#B89A62]/30 bg-white p-5">
+                  <p
+                    aria-label={
+                      locale === "hi"
+                        ? `5 में से ${rev.Rating} स्टार`
+                        : `${rev.Rating} out of 5 stars`
+                    }
+                    className="text-xs font-medium text-[#7A5C28]"
+                  >
+                    <span aria-hidden="true">{"★".repeat(rev.Rating)}</span>
+                  </p>
+                  <h3 className="mt-2 font-serif text-lg font-medium text-[#292525]">
+                    {rev.Title}
+                  </h3>
+                  <p className="mt-2 text-sm text-[#292525]/85">{rev.Body}</p>
+                  <p className="mt-3 text-xs text-[#575050]">
+                    — {rev.CustomerName}
+                    {rev.VerifiedPurchase
+                      ? locale === "hi"
+                        ? " · सत्यापित खरीदारी"
+                        : " · Verified Purchase"
+                      : ""}
+                  </p>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
 
         {related.filter((r) => r.slug !== product.slug).length > 0 && (
           <section className="mt-16 border-t border-[#B89A62]/30 pt-12">

@@ -52,11 +52,21 @@ export default async function ContactPage({ params }: { params: Promise<{ locale
             </p>
             <p className="flex items-center gap-3">
               <Phone className="h-5 w-5 shrink-0 text-[#651E35]" />
-              <span>{settings.phone}</span>
+              <a
+                href={`tel:${settings.phone.replace(/[^\d+]/g, "")}`}
+                className="underline-offset-4 hover:text-[#651E35] hover:underline"
+              >
+                {settings.phone}
+              </a>
             </p>
             <p className="flex items-center gap-3">
               <Mail className="h-5 w-5 shrink-0 text-[#651E35]" />
-              <span>{settings.supportEmail}</span>
+              <a
+                href={`mailto:${settings.supportEmail}`}
+                className="underline-offset-4 hover:text-[#651E35] hover:underline"
+              >
+                {settings.supportEmail}
+              </a>
             </p>
             <p className="flex items-center gap-3">
               <Clock className="h-5 w-5 shrink-0 text-[#651E35]" />
